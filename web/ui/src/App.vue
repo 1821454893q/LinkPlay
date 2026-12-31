@@ -1,104 +1,229 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
+type Status = { phase: string; message: string; pin: string; control: boolean; width: number; height: number; fps: number; bytes: number }
+const idle = (): Status => ({phase:'idle',message:'',pin:'',control:false,width:0,height:0,fps:0,bytes:0})
 const host = ref(false)
 const displays = ref('等待检测')
-async function refresh() {
-  if (!isTauri()) {
-    displays.value = '请在桌面端检测'
-    return
-  }
-  try {
-    displays.value = (await invoke<number>('display_count')) + ' 台'
-  } catch {
-    displays.value = '检测失败'
-  }
-}
-const phase = ref('idle')
+const ips = ref<string[]>([])
+const status = ref<Status>(idle())
+const allowControl = ref(false)
 const ip = ref('')
 const pin = ref('')
-const control = ref(false)
-const ips = ref<string[]>([])
-const message = ref('')
 const busy = ref(false)
-const labels: Record<string,string> = {
-  starting:'正在启动主机…', host:'共享已开启 · 等待连接', connected:'远程设备已连接',
-  pin:'收到配对请求', pair:'正在配对 · 查看 Moonlight 窗口', stream:'已启动 Moonlight · 请查看串流窗口'
+const imageUrl = ref('')
+const viewer = ref<HTMLImageElement | null>(null)
+const heldKeys = new Set<number>()
+const heldButtons = new Set<number>()
+let moveX = 0, moveY = 0, moveScheduled = false
+let disposed = false
+
+async function refresh() {
+  if (!isTauri()) { displays.value = '请在桌面端检测'; return }
+  try { displays.value = (await invoke<number>('display_count')) + ' 台' }
+  catch { displays.value = '检测失败' }
 }
-async function action(command:string, mode = '') {
+
+function clearFrame() {
+  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
+  imageUrl.value = ''
+}
+
+async function stop() {
+  releaseInput()
+  try { await invoke('stop') } catch (e) { status.value.message = String(e) }
+  status.value = idle()
+  clearFrame()
+}
+
+async function startHost() {
   if (busy.value) return
   busy.value = true
-  message.value = ''
   try {
-    if (command === 'start') {
-      await invoke(command, {mode, ip:ip.value, control:control.value})
-      phase.value = mode === 'host' ? 'starting' : mode
-    } else if (command === 'submit_pin') {
-      await invoke(command, {pin:pin.value})
-      message.value = '已提交，请在控制端确认配对结果。'
-      phase.value = 'host'
-    } else {
-      await invoke('stop')
-      phase.value = 'idle'
-      control.value = false
+    const next = await invoke<Status>('start_host', {control: allowControl.value})
+    status.value = next
+    if (next.phase !== 'idle' && host.value) {
+      try { await navigator.clipboard.writeText(next.pin) } catch { /* 剪贴板不可用时可手动抄写访问码 */ }
     }
-  } catch (e) {message.value = String(e)}
-  finally {pin.value = ''; busy.value = false}
+  } catch (e) { status.value.message = String(e) }
+  finally { busy.value = false }
 }
+
+async function connect() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    status.value = await invoke<Status>('connect', {ip: ip.value.trim(), pin: pin.value.trim()})
+  } catch (e) { status.value.message = String(e) }
+  finally { busy.value = false }
+}
+
+function switchMode(next: boolean) {
+  if (status.value.phase !== 'idle') return
+  status.value.message = ''
+  host.value = next
+}
+
+async function send(message: object) {
+  try { await invoke('input', {message}) }
+  catch (e) { status.value.message = String(e) }
+}
+
+function releaseInput() {
+  for (const vk of heldKeys) void send({type:'key', vk, down:false})
+  for (const button of heldButtons) void send({type:'button', button, down:false})
+  heldKeys.clear()
+  heldButtons.clear()
+}
+
+const keyCodes: Record<string, number> = {
+  Backspace:8, Tab:9, Enter:13, NumpadEnter:13, ShiftLeft:16, ShiftRight:16, ControlLeft:17, ControlRight:17,
+  AltLeft:18, AltRight:18, Pause:19, CapsLock:20, Escape:27, Space:32, PageUp:33, PageDown:34, End:35, Home:36,
+  ArrowLeft:37, ArrowUp:38, ArrowRight:39, ArrowDown:40, Insert:45, Delete:46, MetaLeft:91, MetaRight:92,
+  ContextMenu:93, NumpadMultiply:106, NumpadAdd:107, NumpadSubtract:109, NumpadDecimal:110, NumpadDivide:111,
+  Numpad0:96, Numpad1:97, Numpad2:98, Numpad3:99, Numpad4:100, Numpad5:101, Numpad6:102, Numpad7:103, Numpad8:104, Numpad9:105,
+  Minus:189, Equal:187, BracketLeft:219, BracketRight:221, Backslash:220, Semicolon:186, Quote:222, Backquote:192,
+  Comma:188, Period:190, Slash:191
+}
+function virtualKey(code: string): number | undefined {
+  if (keyCodes[code]) return keyCodes[code]
+  if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3)
+  if (/^Digit[0-9]$/.test(code)) return code.charCodeAt(5)
+  if (/^F([1-9]|1[0-2])$/.test(code)) return 111 + Number(code.slice(1))
+}
+
+function onKey(event: KeyboardEvent) {
+  if (!status.value.control) return
+  const vk = virtualKey(event.code)
+  if (!vk) return
+  event.preventDefault()
+  // 按住不放产生的重复事件只发送按下，不重复记录。
+  if (event.type === 'keydown' && heldKeys.has(vk)) return send({type:'key', vk, down:true})
+  if (event.type === 'keydown') heldKeys.add(vk)
+  else heldKeys.delete(vk)
+  void send({type:'key', vk, down:event.type === 'keydown'})
+}
+
+function position(event: MouseEvent) {
+  const image = viewer.value
+  if (!image) return {x:0, y:0}
+  const rect = image.getBoundingClientRect()
+  return {x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)), y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height))}
+}
+function onMove(event: MouseEvent) {
+  if (!status.value.control) return
+  const next = position(event)
+  moveX = next.x; moveY = next.y
+  if (moveScheduled) return
+  moveScheduled = true
+  requestAnimationFrame(() => { moveScheduled = false; void send({type:'move', x:moveX, y:moveY}) })
+}
+function onButton(event: MouseEvent, down: boolean) {
+  if (!status.value.control || event.button > 2) return
+  event.preventDefault()
+  if (down) { heldButtons.add(event.button); viewer.value?.focus() } else heldButtons.delete(event.button)
+  void send({type:'button', button:event.button, down})
+}
+function onWheel(event: WheelEvent) {
+  if (!status.value.control || !event.deltaY) return
+  event.preventDefault()
+  void send({type:'wheel', delta: event.deltaY < 0 ? 120 : -120})
+}
+function onVisibility() { if (document.hidden) releaseInput() }
+function onPointerRelease() {
+  for (const button of heldButtons) void send({type:'button', button, down:false})
+  heldButtons.clear()
+}
+
+async function pollStatus() {
+  if (!disposed && isTauri()) {
+    try {
+      const next = await invoke<Status>('status')
+      status.value = next
+      if (next.phase !== 'connected') clearFrame()
+    } catch (e) { status.value.message = String(e) }
+  }
+  if (!disposed) window.setTimeout(pollStatus, 250)
+}
+
+async function pumpFrames() {
+  if (!disposed && isTauri() && !host.value && status.value.phase === 'connected') {
+    try {
+      const raw = await invoke<ArrayBuffer | Uint8Array>('frame')
+      if (raw && raw.byteLength) {
+        const bytes = raw instanceof ArrayBuffer ? raw : Uint8Array.from(raw).buffer
+        const next = URL.createObjectURL(new Blob([bytes], {type:'image/jpeg'}))
+        const old = imageUrl.value
+        imageUrl.value = next
+        if (old) URL.revokeObjectURL(old)
+        if (!document.activeElement || document.activeElement === document.body) await nextTick()
+      }
+    } catch (e) { status.value.message = String(e) }
+  }
+  if (!disposed) window.setTimeout(pumpFrames, 80)
+}
+
+const phaseNames: Record<string,string> = { idle:'未连接', connecting:'正在建立加密连接…', listening:'正在等待控制端', connected:host.value ? '远程设备已连接' : '已连接远程桌面' }
 onMounted(async () => {
   await refresh()
-  if (!isTauri()) return
-  ips.value = await invoke<string[]>('addresses')
-  const poll = async () => {
-    if (!busy.value) {
-      busy.value = true
-      try {
-        const next = await invoke<string>('status')
-        if (next === 'ended') {
-          message.value = phase.value === 'pair' ? '配对窗口已关闭。确认配对成功后，点击连接桌面。' : '串流组件已退出。'
-          phase.value = 'idle'
-        } else phase.value = next
-      } catch(e) {message.value = String(e); phase.value = 'idle'}
-      finally {busy.value = false}
-    }
-    setTimeout(poll, 1000)
+  if (isTauri()) {
+    ips.value = await invoke<string[]>('addresses')
+    void pollStatus(); void pumpFrames()
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('blur', releaseInput); window.addEventListener('mouseup', onPointerRelease)
   }
-  void poll()
 })
+onBeforeUnmount(() => { disposed = true; releaseInput(); clearFrame(); document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('blur', releaseInput); window.removeEventListener('mouseup', onPointerRelease) })
 </script>
 
 <template>
-  <main>
-    <header><b>◩　LinkPlay</b><small>{{ isTauri() ? '桌面端' : '浏览器预览' }} · 0.1.0</small></header>
+  <main :class="{desktop: status.phase === 'connected' && !host}">
+    <header><b>◩　LinkPlay</b><small>{{ isTauri() ? 'Windows 桌面端' : '浏览器预览' }} · 0.2.0</small></header>
     <h1>远程桌面</h1>
     <nav>
-      <button :disabled="phase !== 'idle' || busy" :class="{active: !host}" @click="host = false">控制其他设备</button>
-      <button :disabled="phase !== 'idle' || busy" :class="{active: host}" @click="host = true">允许被控</button>
+      <button :disabled="status.phase !== 'idle' || busy" :class="{active:!host}" @click="switchMode(false)">控制其他设备</button>
+      <button :disabled="status.phase !== 'idle' || busy" :class="{active:host}" @click="switchMode(true)">允许被控</button>
     </nav>
-    <section>
-      <h2>{{ labels[phase] || (host ? '共享本机桌面' : '连接 Windows 电脑') }}</h2>
-      <template v-if="host">
-        <p>本机 IPv4　<strong>{{ ips.join('　') || '请通过 ipconfig 查看' }}</strong></p>
-        <p>仅在可信网络使用。共享默认屏幕，已配对设备在本次共享期间可重复连接。停止共享后需重新配对。</p>
-        <label v-if="phase === 'idle'"><input type="checkbox" v-model="control">允许远程键盘和鼠标操作</label>
-        <p v-else>{{ control ? '已允许键鼠操作' : '仅观看' }} · 关闭共享可立即断开</p>
-        <form v-if="phase === 'pin'" @submit.prevent="action('submit_pin')">
-          <input v-model="pin" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" required placeholder="控制端的四位 PIN">
-          <button class="active" :disabled="busy">确认配对</button>
-        </form>
-        <div v-if="phase === 'idle'"><button class="active" :disabled="busy || !isTauri()" @click="action('start','host')">开启共享</button></div>
+    <section v-if="host">
+      <h2>{{ phaseNames[status.phase] || '共享本机' }}</h2>
+      <template v-if="status.phase === 'idle'">
+        <p>共享当前主显示器。连接通过 Noise 加密并核对访问码；本版使用 1280 宽 JPEG 画面，适合局域网首轮验证。</p>
+        <label><input type="checkbox" v-model="allowControl">允许控制端操作键盘和鼠标</label>
+        <p>本机 IPv4　<strong>{{ ips.join('　') || '未检测到局域网地址' }}</strong></p>
       </template>
       <template v-else>
-        <p>对方开启共享后，输入其 IPv4 地址。配对会刷新内置客户端的设备列表。将四位 PIN 告诉对方，成功后关闭提示，再连接桌面。</p>
-        <input aria-label="目标 IPv4" v-model.trim="ip" placeholder="例如 192.168.1.20" :disabled="phase !== 'idle'">
-        <nav v-if="phase === 'idle'">
-          <button class="active" :disabled="busy || !ip || !isTauri()" @click="action('start','pair')">配对设备</button>
-          <button :disabled="busy || !ip || !isTauri()" @click="action('start','stream')">连接桌面</button>
-        </nav>
+        <p>访问码</p><strong class="code">{{ status.pin }}</strong>
+        <p>{{ status.control ? '已授权键鼠' : '仅观看' }} · {{ status.message }}</p>
+        <p v-if="status.phase === 'connected'">远端 {{ status.width }} × {{ status.height }} · 当前 {{ status.fps }} FPS</p>
       </template>
-      <button v-if="phase !== 'idle'" class="stop" :disabled="busy" @click="action('stop')">{{ host ? '停止共享' : '断开 / 取消' }}</button>
-      <p role="status" v-if="message">{{ message }}</p>
+      <button v-if="status.phase === 'idle'" class="active" :disabled="busy || !isTauri()" @click="startHost">开启共享</button>
+      <button v-else class="stop" :disabled="busy" @click="stop">停止共享</button>
+    </section>
+    <section v-else>
+      <h2>{{ phaseNames[status.phase] || '连接 Windows 电脑' }}</h2>
+      <template v-if="status.phase === 'idle'">
+        <p>输入被控端显示的 IPv4 地址和六位访问码。两端均使用同一个 LinkPlay，不调用外部串流程序。</p>
+        <label>目标 IPv4 <input v-model.trim="ip" placeholder="192.168.1.20" inputmode="decimal"></label>
+        <label>访问码 <input v-model.trim="pin" type="password" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="六位数字"></label>
+        <button class="active" :disabled="busy || !ip || pin.length !== 6 || !isTauri()" @click="connect">连接桌面</button>
+      </template>
+      <template v-else-if="status.phase !== 'connected'">
+        <p>{{ status.message }}</p>
+        <button class="stop" :disabled="busy" @click="stop">取消连接</button>
+      </template>
+      <template v-else>
+        <div class="toolbar">
+          <span>{{ status.control ? '键鼠已授权：点击画面取得焦点后操作' : '仅观看模式' }} · {{ status.fps }} FPS</span>
+          <button class="stop" @click="stop">断开连接</button>
+        </div>
+        <img v-if="imageUrl" ref="viewer" class="viewer" :src="imageUrl" alt="远程电脑桌面" draggable="false" tabindex="0"
+          @mousemove="onMove" @mousedown="onButton($event, true)" @mouseup="onButton($event, false)" @contextmenu.prevent
+          @wheel.prevent="onWheel" @keydown="onKey" @keyup="onKey" />
+        <p v-else>已连接，等待第一帧桌面画面…</p>
+      </template>
+      <p role="status" v-if="status.phase === 'idle' && status.message">{{ status.message }}</p>
     </section>
     <footer>本机显示器　{{ displays }} <button v-if="isTauri()" @click="refresh">重新检测</button></footer>
   </main>
@@ -106,20 +231,16 @@ onMounted(async () => {
 
 <style>
 body{margin:0;background:#0e1521;color:#edf4fc;font:16px 'Microsoft YaHei',sans-serif}
-main{max-width:760px;margin:auto;padding:5vw}
+main{max-width:760px;margin:auto;padding:4vh 5vw}
+main.desktop{max-width:1180px}
 header,footer{display:flex;justify-content:space-between;align-items:center}
-b{color:#6ae3ca;font-size:22px}
-h1{margin-top:48px}
-nav{display:flex;gap:8px}
-button,input{padding:12px 16px;border:0;border-radius:9px;background:#223148;color:inherit;font:inherit}
-button{cursor:pointer}
-.active{background:#6ae3ca;color:#10232a}
-section{margin:20px 0;padding:24px;background:#162234;border:1px solid #2d405a;border-radius:16px}
-p,small,footer{color:#a7b9ce;font-size:14px}
-input{margin:10px;max-width:80%}
-button:disabled{opacity:.55;cursor:default}
-.stop{background:#6e303b;margin-top:12px}
-strong{color:#6ae3ca;user-select:all}
-input:not([type=checkbox]){margin:6px 10px 16px 0;width:240px}
-h1{margin:22px 0}main{padding:4vh 5vw}
+b{color:#6ae3ca;font-size:22px}h1{margin:22px 0}
+nav,.toolbar{display:flex;justify-content:space-between;align-items:center;gap:8px}
+button,input{padding:11px 15px;border:0;border-radius:9px;background:#223148;color:inherit;font:inherit}button{cursor:pointer}
+.active{background:#6ae3ca;color:#10232a}.stop{background:#6e303b}button:disabled{opacity:.5;cursor:default}
+section{margin:18px 0;padding:22px;background:#162234;border:1px solid #2d405a;border-radius:16px}
+p,small,footer{color:#a7b9ce;font-size:14px}label{display:block;margin:10px 0}label input{margin-left:10px;width:230px}
+label input[type=checkbox]{width:auto;margin:0 8px 0 0}.code{font-size:38px;letter-spacing:8px;user-select:all;color:#6ae3ca}
+.viewer{display:block;width:100%;margin-top:14px;border-radius:8px;outline:2px solid transparent;background:#080c13;user-select:none;touch-action:none}
+.viewer:focus{outline-color:#6ae3ca}
 </style>

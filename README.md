@@ -12,7 +12,7 @@
 3. 已授权时点击远程画面取得键盘焦点后移动鼠标、点击或输入。画面暂时采用 JPEG 流，不是 Sunshine / Moonlight 的 GameStream 协议，因此手机 Moonlight 目前不能连接。
 4. 任一端停止或断开时释放已按下的键盘键和鼠标按钮；断开后被控端会显示新的访问码。连续五次输错会停止共享。
 
-当前原生实现只采集 Windows 主显示器，缩放到最大 1280 宽、JPEG 质量 58、目标约 10 FPS，实测编码约 6 FPS。这是双机连接的可用性基线，尚未达到 Sunshine 的 GPU 采编和低延迟水平。UDP、H.264、硬件编码、多屏选择、音频、穿透和公网部署尚未实现。现有局域网仅用于可信网络验证；Noise 通道加密画面与输入，但访问码前握手不提供主机身份认证，不应暴露到公网。
+当前原生实现只采集 Windows 主显示器，缩放到最大 1280 宽、JPEG 质量 58、动态画面目标上限 60 FPS。优先使用 DXGI Desktop Duplication，无法启用时回退 GDI。静止时 DXGI 跳过重复帧，帧率会下降。UDP、H.264、硬件编码、多屏选择、音频、穿透和公网部署尚未实现。现有局域网仅用于可信网络验证；Noise 通道加密画面与输入，但访问码前握手不提供主机身份认证，不应暴露到公网。
 
 运行 `.\linkplay.cmd build` 即可生成 `build\linkplay.exe`、`WebView2Loader.dll`、`README.md` 和 `build\LinkPlay.zip`。再次构建会覆盖同名文件，不保留历史版本。`buidl` 和 `package` 也可执行同一操作。Sunshine、Moonlight Qt 与 moonlight-common-c 仅作为实现逻辑参考，见[互通与参考边界](docs/interop.md)。
 ## 本机启动

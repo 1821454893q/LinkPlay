@@ -17,7 +17,7 @@ use std::{
 use tauri::ipc::Response;
 
 use crate::video::{Decoder, CHUNK as FRAME_CHUNK};
-const FRAME_RATE_MS: u64 = 100;
+const FRAME_INTERVAL: Duration = Duration::from_micros(1_000_000 / 60);
 
 #[derive(Clone, Serialize, Default)]
 pub struct Status {
@@ -278,23 +278,34 @@ fn host_connection(
     let mut last_report = Instant::now();
     while !shared.stop.load(Ordering::Acquire) && !connection.is_closed() {
         let started = Instant::now();
-        let jpeg = match capture.capture(58, 1280) {
-            Ok(jpeg) => jpeg,
+        match capture.grab() {
+            Ok(true) => {
+                let jpeg = match capture.encode() {
+                    Ok(jpeg) => jpeg,
+                    Err(error) => {
+                        shared.update(|s| s.message = error);
+                        break;
+                    }
+                };
+                if shared.stop.load(Ordering::Acquire)
+                    || send_frame(&connection, &jpeg, frame_id).is_err()
+                {
+                    break;
+                }
+                frame_id = frame_id.wrapping_add(1);
+                frames += 1;
+                bytes += jpeg.len() as u64;
+            }
+            Ok(false) => {} // No desktop change. Don't encode a duplicate frame.
             Err(error) => {
                 shared.update(|s| s.message = error);
                 break;
             }
-        };
-        if let Err(error) = send_frame(&connection, &jpeg, frame_id) {
-            if !shared.stop.load(Ordering::Acquire) {
-                shared.update(|s| s.message = error);
-            }
-            break;
         }
-        frame_id = frame_id.wrapping_add(1);
-        frames += 1;
-        bytes += jpeg.len() as u64;
         if last_report.elapsed() >= Duration::from_secs(1) {
+            if connection.send(&[3]).is_err() {
+                break;
+            }
             let fps = (frames as f64 / last_report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
                 s.fps = fps;
@@ -304,13 +315,8 @@ fn host_connection(
             bytes = 0;
             last_report = Instant::now();
         }
-        if let Some(delay) = Duration::from_millis(FRAME_RATE_MS).checked_sub(started.elapsed()) {
-            thread::sleep(delay.min(Duration::from_millis(20)));
-            if started.elapsed() < Duration::from_millis(FRAME_RATE_MS) {
-                thread::sleep(
-                    Duration::from_millis(FRAME_RATE_MS).saturating_sub(started.elapsed()),
-                );
-            }
+        if let Some(delay) = FRAME_INTERVAL.checked_sub(started.elapsed()) {
+            thread::sleep(delay);
         }
     }
     connection.close();
@@ -539,6 +545,7 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
     let mut report = Instant::now();
     loop {
         match connection.receive() {
+            Ok(packet) if packet == [3] => {}
             Ok(packet) => {
                 bytes += packet.len() as u64;
                 match decoder.push(&packet) {
@@ -576,6 +583,13 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
                 });
                 break;
             }
+            #[cfg(test)]
+            println!(
+                "received {} frames, {} bytes in {:?}",
+                frames,
+                bytes,
+                report.elapsed()
+            );
             let fps = (frames as f64 / report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
                 s.fps = fps;
@@ -759,7 +773,16 @@ mod tests {
             if !control {
                 thread::sleep(Duration::from_secs(6));
                 assert_eq!(client.snapshot().phase, "connected");
-                assert!(client.snapshot().fps > 0);
+                assert!(client
+                    .0
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .frame
+                    .lock()
+                    .unwrap()
+                    .is_some());
                 println!("read-only FPS {}", client.snapshot().fps);
                 client.stop();
                 wait_for(host, "listening");

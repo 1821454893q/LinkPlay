@@ -16,7 +16,7 @@ use std::{
 };
 use tauri::ipc::Response;
 
-use crate::video::{Decoder, CHUNK as FRAME_CHUNK};
+use crate::video::{Decoder, CHUNK as FRAME_CHUNK, CODEC};
 const FRAME_INTERVAL: Duration = Duration::from_micros(1_000_000 / 60);
 
 #[derive(Clone, Serialize, Default)]
@@ -119,8 +119,8 @@ fn parse_json(packet: &[u8]) -> Option<serde_json::Value> {
         .flatten()
 }
 
-fn send_frame(connection: &Connection, jpeg: &[u8], id: u32) -> Result<(), String> {
-    let chunks = jpeg.chunks(FRAME_CHUNK).collect::<Vec<_>>();
+fn send_frame(connection: &Connection, unit: &[u8], id: u32) -> Result<(), String> {
+    let chunks = unit.chunks(FRAME_CHUNK).collect::<Vec<_>>();
     let total = u16::try_from(chunks.len()).map_err(|_| "桌面帧过大")?;
     for (index, chunk) in chunks.into_iter().enumerate() {
         let mut packet = Vec::with_capacity(chunk.len() + 9);
@@ -193,11 +193,8 @@ fn host_connection(
             return;
         }
     };
-    let supplied = auth
-        .as_ref()
-        .and_then(|v| v.get("pin"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let requested = auth.unwrap_or_default();
+    let supplied = requested.get("pin").and_then(|v| v.as_str()).unwrap_or("");
     if supplied != code.pin {
         code.failures += 1;
         let _ = send_json(
@@ -212,7 +209,13 @@ fn host_connection(
         return;
     }
     code.failures = 0;
-    let mut capture = match Capturer::new() {
+    let mbps = requested["mbps"].as_u64().unwrap_or(5).clamp(1, 20) as u32;
+    let setup = if requested["codec"] == CODEC {
+        Capturer::new(mbps)
+    } else {
+        Err("请更新两端 LinkPlay 到 H.264 版本".into())
+    };
+    let mut capture = match setup {
         Ok(capture) => capture,
         Err(error) => {
             let _ = send_json(
@@ -231,7 +234,7 @@ fn host_connection(
     if send_json(
         &connection,
         &serde_json::json!({
-            "type":"accepted", "control":allow_control, "width":width, "height":height
+            "type":"accepted","codec":CODEC, "control":allow_control, "width":width, "height":height
         }),
     )
     .is_err()
@@ -272,6 +275,7 @@ fn host_connection(
         injector.release_all();
     });
 
+    let mut pending = false;
     let mut frame_id = 0u32;
     let mut frames = 0u32;
     let mut bytes = 0u64;
@@ -279,24 +283,27 @@ fn host_connection(
     while !shared.stop.load(Ordering::Acquire) && !connection.is_closed() {
         let started = Instant::now();
         match capture.grab() {
-            Ok(true) => {
-                let jpeg = match capture.encode() {
-                    Ok(jpeg) => jpeg,
+            Ok(changed) if changed || pending => {
+                let unit = match capture.encode() {
+                    Ok(unit) => unit,
                     Err(error) => {
                         shared.update(|s| s.message = error);
                         break;
                     }
                 };
-                if shared.stop.load(Ordering::Acquire)
-                    || send_frame(&connection, &jpeg, frame_id).is_err()
-                {
-                    break;
+                pending = unit.is_empty();
+                if !pending {
+                    if shared.stop.load(Ordering::Acquire)
+                        || send_frame(&connection, &unit, frame_id).is_err()
+                    {
+                        break;
+                    }
+                    frame_id = frame_id.wrapping_add(1);
+                    frames += 1;
+                    bytes += (unit.len() + unit.len().div_ceil(FRAME_CHUNK) * 27) as u64;
                 }
-                frame_id = frame_id.wrapping_add(1);
-                frames += 1;
-                bytes += jpeg.len() as u64;
             }
-            Ok(false) => {} // No desktop change. Don't encode a duplicate frame.
+            Ok(_) => {} // No desktop change. Don't encode a duplicate frame.
             Err(error) => {
                 shared.update(|s| s.message = error);
                 break;
@@ -309,7 +316,7 @@ fn host_connection(
             let fps = (frames as f64 / last_report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
                 s.fps = fps;
-                s.bytes = bytes;
+                s.bytes = (bytes as f64 / last_report.elapsed().as_secs_f64()) as u64;
             });
             frames = 0;
             bytes = 0;
@@ -442,26 +449,36 @@ pub fn start_host(state: tauri::State<Session>, control: bool) -> Result<Status,
 }
 
 #[tauri::command]
-pub fn connect(state: tauri::State<Session>, ip: String, pin: String) -> Result<Status, String> {
+pub fn connect(
+    state: tauri::State<Session>,
+    ip: String,
+    pin: String,
+    mbps: u32,
+) -> Result<Status, String> {
     if pin.len() != 6 || !pin.bytes().all(|b| b.is_ascii_digit()) {
         return Err("请输入主机显示的六位访问码".into());
     }
-    start_client(&state, socket(&ip)?, pin)
+    start_client(&state, socket(&ip)?, pin, mbps)
 }
 
-fn start_client(state: &Session, target: SocketAddr, pin: String) -> Result<Status, String> {
+fn start_client(
+    state: &Session,
+    target: SocketAddr,
+    pin: String,
+    mbps: u32,
+) -> Result<Status, String> {
     state.start(|| {
         let shared = Shared::new(Status {
             phase: "connecting".into(),
             message: format!("正在连接 {target}"),
             ..Status::default()
         });
-        shared.spawn(move |worker| client_loop(target, pin, worker));
+        shared.spawn(move |worker| client_loop(target, pin, worker, mbps));
         Ok(shared)
     })
 }
 
-fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
+fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) {
     let connection = match Connection::connect(target, Duration::from_secs(5), &shared.stop) {
         Ok(connection) => connection,
         Err(error) => {
@@ -479,7 +496,10 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
         connection.close();
         return;
     }
-    if let Err(error) = send_json(&connection, &serde_json::json!({"type":"auth","pin":pin})) {
+    if let Err(error) = send_json(
+        &connection,
+        &serde_json::json!({"type":"auth","pin":pin,"codec":CODEC,"mbps":mbps}),
+    ) {
         shared.update(|s| {
             s.phase = "idle".into();
             s.message = error;
@@ -539,7 +559,17 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
         s.message = "已连接，正在接收桌面".into();
     });
 
-    let mut decoder = Decoder::default();
+    let mut decoder = match Decoder::new() {
+        Ok(d) if ack.as_ref().is_some_and(|v| v["codec"] == CODEC) => d,
+        _ => {
+            shared.update(|s| {
+                s.phase = "idle".into();
+                s.message = "无法建立 H.264 会话，请更新两端 LinkPlay".into()
+            });
+            connection.close();
+            return;
+        }
+    };
     let mut frames = 0u32;
     let mut bytes = 0u64;
     let mut report = Instant::now();
@@ -547,7 +577,7 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
         match connection.receive() {
             Ok(packet) if packet == [3] => {}
             Ok(packet) => {
-                bytes += packet.len() as u64;
+                bytes += packet.len() as u64 + 18;
                 match decoder.push(&packet) {
                     Ok(Some(pixels)) => {
                         *shared.frame.lock().unwrap() = Some(pixels);
@@ -593,7 +623,7 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
             let fps = (frames as f64 / report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
                 s.fps = fps;
-                s.bytes = bytes;
+                s.bytes = (bytes as f64 / report.elapsed().as_secs_f64()) as u64;
             });
             frames = 0;
             bytes = 0;
@@ -709,7 +739,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let host = begin_host(listener, false, "123456".into());
         for _ in 0..5 {
-            client_loop(addr, "000000".into(), Shared::new(Status::default()));
+            client_loop(addr, "000000".into(), Shared::new(Status::default()), 5);
         }
         for _ in 0..100 {
             if host.status.lock().unwrap().phase == "idle" {
@@ -728,7 +758,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let host = begin_host(listener, true, "123456".into());
         let client = Shared::new(Status::default());
-        client_loop(addr, "654321".into(), client.clone());
+        client_loop(addr, "654321".into(), client.clone(), 5);
         assert!(client
             .status
             .lock()
@@ -763,10 +793,10 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             host.start(|| Ok(begin_host(listener, control, "123456".into())))
                 .unwrap();
-            start_client(client, addr, "000000".into()).unwrap();
+            start_client(client, addr, "000000".into(), 5).unwrap();
             wait_for(client, "idle");
             assert!(client.snapshot().message.contains("访问码不正确"));
-            start_client(client, addr, "123456".into()).unwrap();
+            start_client(client, addr, "123456".into(), 5).unwrap();
             wait_for(client, "connected");
             assert_eq!(client.snapshot().control, control);
             assert_eq!(
@@ -790,7 +820,7 @@ mod tests {
                 client.stop();
                 wait_for(host, "listening");
                 assert_ne!(host.snapshot().pin, "123456");
-                start_client(client, addr, "123456".into()).unwrap();
+                start_client(client, addr, "123456".into(), 5).unwrap();
                 wait_for(client, "idle");
                 assert!(client.snapshot().message.contains("访问码不正确"));
                 host.stop();
@@ -813,7 +843,7 @@ mod tests {
         let host = begin_host(listener, true, "123456".into());
         let client = Shared::new(Status::default());
         let worker_client = client.clone();
-        let worker = thread::spawn(move || client_loop(addr, "123456".into(), worker_client));
+        let worker = thread::spawn(move || client_loop(addr, "123456".into(), worker_client, 5));
         let mut frame_seen = false;
         for _ in 0..150 {
             if client.frame.lock().unwrap().is_some() {
@@ -829,8 +859,8 @@ mod tests {
         let frame = client.frame.lock().unwrap().clone().unwrap();
         let w = u32::from_le_bytes(frame[0..4].try_into().unwrap());
         let h = u32::from_le_bytes(frame[4..8].try_into().unwrap());
-        assert_eq!(w, status.width.min(1280));
-        assert_eq!(h, status.height * w / status.width);
+        assert_eq!(w, status.width.min(1280) & !1);
+        assert_eq!(h, status.height * w / status.width & !1);
         assert_eq!(frame.len(), (8 + 4 * w * h) as usize);
         assert!(frame[8..].chunks_exact(4).all(|p| p[3] == 255));
         let connection = client.connection.lock().unwrap().clone().unwrap();

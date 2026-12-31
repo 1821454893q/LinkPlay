@@ -9,6 +9,7 @@ const displays = ref('等待检测')
 const ips = ref<string[]>([])
 const status = ref<Status>(idle())
 const allowControl = ref(false)
+const mbps = ref(5)
 const ip = ref('')
 const pin = ref('')
 const busy = ref(false)
@@ -73,7 +74,7 @@ async function connect() {
   if (busy.value) return
   busy.value = true
   try {
-    status.value = await invoke<Status>('connect', {ip: ip.value.trim(), pin: pin.value.trim()})
+    status.value = await invoke<Status>('connect', {ip: ip.value.trim(), pin: pin.value.trim(), mbps: mbps.value})
   } catch (e) { status.value.message = String(e) }
   finally { busy.value = false }
 }
@@ -239,7 +240,7 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
 
 <template>
   <main :class="{desktop: status.phase === 'connected' && !host}">
-    <header><b>◩　LinkPlay</b><small>{{ isTauri() ? 'Windows 桌面端' : '浏览器预览' }} · 0.2.0</small></header>
+    <header><b>◩　LinkPlay</b><small>{{ isTauri() ? 'Windows 桌面端' : '浏览器预览' }} · 0.3.0</small></header>
     <h1>远程桌面</h1>
     <nav>
       <button :disabled="status.phase !== 'idle' || busy" :class="{active:!host}" @click="switchMode(false)">控制其他设备</button>
@@ -250,7 +251,7 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
       <p>本机 IPv4　<strong>{{ ips.join('　') || '未检测到局域网地址' }}</strong></p>
       <p v-if="status.phase === 'idle' && status.message" role="status">{{ status.message }}</p>
       <template v-if="status.phase === 'idle'">
-        <p>共享当前主显示器。连接通过 Noise 加密并核对访问码；本版使用 1280 宽 JPEG 画面，适合局域网首轮验证。</p>
+        <p>共享当前主显示器。连接通过 Noise 加密并核对访问码；使用 H.264 视频，最大宽度 1280，静止时减少发送。</p>
         <label><input type="checkbox" v-model="allowControl">允许控制端操作键盘和鼠标</label>
 
       </template>
@@ -259,7 +260,7 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
           <p>一次性访问码</p><strong class="code">{{ status.pin }}</strong>
         </template>
         <p>{{ status.control ? '已授权键鼠' : '仅观看' }} · {{ status.message }}</p>
-        <p v-if="status.phase === 'connected'">远端 {{ status.width }} × {{ status.height }} · 发送 {{ status.fps }} FPS</p>
+        <p v-if="status.phase === 'connected'">远端 {{ status.width }} × {{ status.height }} · 发送 {{ status.fps }} FPS · {{ (status.bytes * 8 / 1e6).toFixed(2) }} Mbps</p>
       </template>
       <button v-if="status.phase === 'idle'" class="active" :disabled="busy || !isTauri()" @click="startHost">开启共享</button>
       <button v-else class="stop" :disabled="busy" @click="stop">停止共享</button>
@@ -270,6 +271,9 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
         <p>输入被控端显示的 IPv4 地址和六位访问码。两端均使用同一个 LinkPlay，不调用外部串流程序。</p>
         <label>目标 IPv4 <input v-model.trim="ip" placeholder="192.168.1.20" inputmode="decimal"></label>
         <label>访问码 <input v-model.trim="pin" type="password" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="六位数字"></label>
+        <label>目标码率 <select v-model.number="mbps">
+          <option v-for="rate in [1, 2, 5, 10, 20]" :key="rate" :value="rate">{{ rate }} Mbps</option>
+        </select></label>
         <button class="active" :disabled="busy || !ip || pin.length !== 6 || !isTauri()" @click="connect">连接桌面</button>
       </template>
       <template v-else-if="status.phase !== 'connected'">
@@ -278,7 +282,7 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
       </template>
       <template v-else>
         <div class="toolbar">
-          <span>{{ status.control ? '键鼠已授权：点击画面操作' : '仅观看模式' }} · 解码 {{ status.fps }} / 绘制 {{ drawnFps }} FPS</span>
+          <span>{{ status.control ? '键鼠已授权：点击画面操作' : '仅观看模式' }} · 解码 {{ status.fps }} / 绘制 {{ drawnFps }} FPS · H.264 {{ (status.bytes * 8 / 1e6).toFixed(2) }} Mbps</span>
           <button class="stop" @click="stop">断开连接</button>
         </div>
         <canvas v-if="hasFrame" ref="viewer" class="viewer" aria-label="远程电脑桌面" draggable="false" tabindex="0"
@@ -299,7 +303,7 @@ main.desktop{max-width:1180px}
 header,footer{display:flex;justify-content:space-between;align-items:center}
 b{color:#6ae3ca;font-size:22px}h1{margin:22px 0}
 nav,.toolbar{display:flex;justify-content:space-between;align-items:center;gap:8px}
-button,input{padding:11px 15px;border:0;border-radius:9px;background:#223148;color:inherit;font:inherit}button{cursor:pointer}
+button,input,select{padding:11px 15px;border:0;border-radius:9px;background:#223148;color:inherit;font:inherit}button{cursor:pointer}
 .active{background:#6ae3ca;color:#10232a}.stop{background:#6e303b}button:disabled{opacity:.5;cursor:default}
 section{margin:18px 0;padding:22px;background:#162234;border:1px solid #2d405a;border-radius:16px}
 p,small,footer{color:#a7b9ce;font-size:14px}label{display:block;margin:10px 0}label input{margin-left:10px;width:230px}

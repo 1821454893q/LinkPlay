@@ -1,5 +1,5 @@
 use crate::duplication::Desktop;
-use jpeg_encoder::{ColorType, Encoder};
+use crate::video::Encoder;
 use std::ffi::c_void;
 use std::time::Instant;
 use windows_sys::Win32::{
@@ -11,6 +11,7 @@ use windows_sys::Win32::{
 };
 
 pub struct Capturer {
+    encoder: Encoder,
     desktop: Option<Desktop>,
     scaled: Scaled,
     first: Instant,
@@ -27,7 +28,7 @@ pub struct Capturer {
 }
 
 impl Capturer {
-    pub fn new() -> Result<Self, String> {
+    pub fn new(mbps: u32) -> Result<Self, String> {
         unsafe {
             let origin_x = 0;
             let origin_y = 0;
@@ -36,6 +37,8 @@ impl Capturer {
             if width <= 0 || height <= 0 {
                 return Err("无法获取桌面尺寸，请确认已登录桌面会话".into());
             }
+            let scaled = Scaled::new(width as usize, height as usize);
+            let encoder = Encoder::new(scaled.width, scaled.height, mbps)?;
             let screen = windows_sys::Win32::Graphics::Gdi::GetDC(std::ptr::null_mut());
             if screen.is_null() {
                 return Err("无法访问桌面图形上下文".into());
@@ -75,7 +78,8 @@ impl Capturer {
             }
             Ok(Self {
                 desktop: Desktop::primary(width as u32, height as u32).ok(),
-                scaled: Scaled::new(width as usize, height as usize),
+                scaled,
+                encoder,
                 first: Instant::now(),
                 received: false,
                 screen,
@@ -134,17 +138,8 @@ impl Capturer {
         }
     }
 
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
-        let mut jpeg = Vec::with_capacity(128 * 1024);
-        Encoder::new(&mut jpeg, 58)
-            .encode(
-                &self.scaled.pixels,
-                self.scaled.width as u16,
-                self.scaled.height as u16,
-                ColorType::Bgra,
-            )
-            .map_err(|e| format!("桌面图像编码失败：{e}"))?;
-        Ok(jpeg)
+    pub fn encode(&mut self) -> Result<Vec<u8>, String> {
+        self.encoder.encode(&self.scaled.pixels)
     }
 }
 
@@ -158,8 +153,8 @@ struct Scaled {
 
 impl Scaled {
     fn new(w: usize, h: usize) -> Self {
-        let width = w.min(1280);
-        let height = (h * width / w).max(1);
+        let width = w.min(1280) & !1;
+        let height = (h * width / w).max(2) & !1;
         let samples = |input: usize, output: usize| {
             (0..output)
                 .map(|i| {
@@ -223,8 +218,8 @@ mod tests {
 
     #[test]
     fn downscale_respects_pitch_and_pixel_channels() {
-        let mut scaled = Scaled::new(2560, 2);
-        let mut src = vec![0; 10256 * 2];
+        let mut scaled = Scaled::new(2560, 4);
+        let mut src = vec![0; 10256 * 4];
         src[..4].copy_from_slice(&[255, 4, 8, 255]);
         src[10256..10260].copy_from_slice(&[1, 8, 252, 255]);
         scaled.copy(&src, 10256);
@@ -233,8 +228,8 @@ mod tests {
 
     #[test]
     #[ignore]
-    fn captures_primary_desktop_as_jpeg() {
-        let mut capture = Capturer::new().unwrap();
+    fn captures_primary_desktop_as_h264() {
+        let mut capture = Capturer::new(5).unwrap();
         println!("desktop {:?}", capture.dimensions());
         let started = std::time::Instant::now();
         while !capture.grab().unwrap() {
@@ -248,15 +243,15 @@ mod tests {
             .any(|p| p[..3] != [0, 0, 0]);
         println!("nonblank {nonblank}");
         let encoding = Instant::now();
-        let jpeg = capture.encode().unwrap();
+        let h264 = capture.encode().unwrap();
         println!(
             "DXGI {} grab+scale {:?}, encode {:?}",
             capture.desktop.is_some(),
             scaled,
             encoding.elapsed()
         );
-        println!("jpeg {} bytes in {:?}", jpeg.len(), started.elapsed());
-        assert!(jpeg.starts_with(&[0xff, 0xd8]));
-        assert!(jpeg.len() > 100);
+        println!("h264 {} bytes in {:?}", h264.len(), started.elapsed());
+        assert!(h264.starts_with(&[0, 0, 0, 1]));
+        assert!(h264.len() > 100);
     }
 }

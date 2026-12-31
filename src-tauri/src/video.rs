@@ -1,17 +1,74 @@
-use image::{ImageFormat, ImageReader, Limits};
-use std::io::Cursor;
+use openh264::{
+    encoder::{
+        BitRate, Complexity, EncoderConfig, FrameRate, IntraFramePeriod, RateControlMode, UsageType,
+    },
+    formats::{BgraSliceU8, YUVBuffer, YUVSource},
+    OpenH264API, Timestamp,
+};
+use std::time::Instant;
+
+pub const CODEC: &str = "h264-annexb-v1";
+
+pub struct Encoder {
+    codec: openh264::encoder::Encoder,
+    yuv: YUVBuffer,
+    start: Instant,
+}
+
+impl Encoder {
+    pub fn new(w: usize, h: usize, mbps: u32) -> Result<Self, String> {
+        if !(16..=1280).contains(&w) || !(16..=2160).contains(&h) || (w | h) & 1 != 0 {
+            return Err("H.264 画面尺寸不受支持".into());
+        }
+        let config = EncoderConfig::new()
+            .usage_type(UsageType::ScreenContentRealTime)
+            .rate_control_mode(RateControlMode::Bitrate)
+            .bitrate(BitRate::from_bps(mbps.clamp(1, 20) * 1_000_000))
+            .max_frame_rate(FrameRate::from_hz(60.))
+            .skip_frames(true)
+            .adaptive_quantization(false)
+            .background_detection(false)
+            .complexity(Complexity::Low)
+            .intra_frame_period(IntraFramePeriod::from_num_frames(180));
+        let codec = openh264::encoder::Encoder::with_api_config(OpenH264API::from_source(), config)
+            .map_err(|e| format!("无法创建 H.264 编码器：{e}"))?;
+        Ok(Self {
+            codec,
+            yuv: YUVBuffer::new(w, h),
+            start: Instant::now(),
+        })
+    }
+
+    pub fn encode(&mut self, bgra: &[u8]) -> Result<Vec<u8>, String> {
+        self.yuv
+            .read_bgra8(BgraSliceU8::new(bgra, self.yuv.dimensions()));
+        let pts = Timestamp::from_millis(self.start.elapsed().as_millis() as u64);
+        self.codec
+            .encode_at(&self.yuv, pts)
+            .map(|stream| stream.to_vec())
+            .map_err(|e| format!("H.264 编码失败：{e}"))
+    }
+}
 
 pub const CHUNK: usize = 60_000;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 // TCP preserves order. A gap or a change of frame mid-message is a protocol error.
-#[derive(Default)]
 pub struct Decoder {
+    codec: openh264::decoder::Decoder,
     current: Option<(u32, u16, u16)>,
-    jpeg: Vec<u8>,
+    access_unit: Vec<u8>,
 }
 
 impl Decoder {
+    pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            current: None,
+            access_unit: Vec::new(),
+            codec: openh264::decoder::Decoder::new()
+                .map_err(|e| format!("创建 H.264 解码器失败：{e}"))?,
+        })
+    }
     pub fn push(&mut self, packet: &[u8]) -> Result<Option<Vec<u8>>, String> {
         if !(10..=9 + CHUNK).contains(&packet.len()) || packet[0] != 1 {
             return Err("视频分块长度无效".into());
@@ -23,55 +80,73 @@ impl Decoder {
         if expected != (id, index, total)
             || index >= total
             || total as usize > MAX_BYTES.div_ceil(CHUNK)
-            || self.jpeg.len() + packet.len() - 9 > MAX_BYTES
+            || self.access_unit.len() + packet.len() - 9 > MAX_BYTES
         {
             return Err("视频分块顺序或大小无效".into());
         }
-        self.jpeg.extend_from_slice(&packet[9..]);
+        self.access_unit.extend_from_slice(&packet[9..]);
         if index + 1 < total {
             self.current = Some((id, index + 1, total));
             return Ok(None);
         }
         self.current = None;
-        let pixels = decode(&self.jpeg)?;
-        self.jpeg.clear();
-        Ok(Some(pixels))
+        let decoded = self
+            .codec
+            .decode(&self.access_unit)
+            .map_err(|e| format!("H.264 解码失败：{e}"))?;
+        self.access_unit.clear();
+        let Some(image) = decoded else {
+            return Ok(None);
+        };
+        let (w, h) = image.dimensions();
+        if !(16..=1280).contains(&w) || !(16..=2160).contains(&h) {
+            return Err("解码尺寸越界".into());
+        }
+        let mut out = vec![0u8; 8 + w * h * 4];
+        out[..4].copy_from_slice(&(w as u32).to_le_bytes());
+        out[4..8].copy_from_slice(&(h as u32).to_le_bytes());
+        image.write_rgba8(&mut out[8..]);
+        Ok(Some(out))
     }
-}
-
-// IPC layout: little-endian width and height, then tightly packed RGBA8.
-fn decode(jpeg: &[u8]) -> Result<Vec<u8>, String> {
-    let mut reader = ImageReader::with_format(Cursor::new(jpeg), ImageFormat::Jpeg);
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(1280);
-    limits.max_image_height = Some(4320);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    let image = reader
-        .decode()
-        .map_err(|e| format!("桌面解码失败：{e}"))?
-        .into_rgba8();
-    let mut out = Vec::with_capacity(8 + image.len());
-    out.extend_from_slice(&image.width().to_le_bytes());
-    out.extend_from_slice(&image.height().to_le_bytes());
-    out.extend_from_slice(image.as_raw());
-    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn rejects_bad_chunks_and_invalid_images() {
+    fn inter_frame_roundtrip() {
+        let mut encoder = Encoder::new(320, 180, 5).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        let mut bgra = vec![0; 320 * 180 * 4];
+        for (i, p) in bgra.chunks_exact_mut(4).enumerate() {
+            p[2] = (i % 247) as u8;
+        }
+        let mut sizes = vec![];
+        for i in 0..2 {
+            let bytes = encoder.encode(&bgra).unwrap();
+            assert!(bytes.starts_with(&[0, 0, 0, 1]));
+            sizes.push(bytes.len());
+            let mut packet = vec![1, 0, 0, 0, i, 0, 0, 0, 1];
+            packet.extend(bytes);
+            let frame = decoder.push(&packet).unwrap().unwrap();
+            assert_eq!(frame.len(), 8 + 320 * 180 * 4);
+            assert!(frame[8 + 4 * 180] > 100);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(sizes[1] < sizes[0], "{sizes:?}");
+    }
+
+    #[test]
+    fn rejects_bad_chunks() {
         for packet in [
             &[1][..],
             &[1, 0, 0, 0, 0, 0, 1, 0, 2, 0],
             &[1, 0, 0, 0, 0, 0, 0, 255, 255, 0],
-            &[1, 0, 0, 0, 0, 0, 0, 0, 1, 0],
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         ] {
-            assert!(Decoder::default().push(packet).is_err());
+            assert!(Decoder::new().unwrap().push(packet).is_err());
         }
-        let mut d = Decoder::default();
+        let mut d = Decoder::new().unwrap();
         assert!(d.push(&[1, 0, 0, 0, 0, 0, 0, 0, 2, 0]).unwrap().is_none());
         assert!(d.push(&[1, 0, 0, 0, 1, 0, 1, 0, 2, 0]).is_err());
     }

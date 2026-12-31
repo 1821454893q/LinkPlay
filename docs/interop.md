@@ -40,14 +40,28 @@ LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时�
 
 ## UDP 与丢包恢复
 
-对照 [Sunshine stream.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/stream.cpp) 的分片、纠错、分批发送和 [RtpVideoQueue.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/RtpVideoQueue.c) 的乱序处理。LinkPlay 使用自有分组 XOR，每 8 个数据包附加 1 个校验包，单组最多修复 1 个丢包。上游采用 Reed-Solomon。单个 UDP 负载最大 1178 字节。会话密钥经 Noise 通道交付，按帧号和分片号使用 ChaCha20-Poly1305 认证，重连重新生成密钥。接收窗口 5 帧，缺片等待 45 ms。
+对照 [Sunshine stream.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/stream.cpp) 的分片、纠错、分批发送和 [RtpVideoQueue.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/RtpVideoQueue.c) 的乱序处理。LinkPlay 使用自有分组 XOR，每 8 个数据包附加 1 个校验包，单组最多修复 1 个丢包。上游采用 Reed-Solomon。单个 UDP 负载最大 1182 字节。会话密钥经 Noise 通道交付，按帧号和分片号使用 ChaCha20-Poly1305 认证，重连重新生成密钥。接收窗口 5 帧，缺片等待 45 ms。仍在持续到达的最新帧按最后进展计时，避免低带宽下误丢正在发送的关键帧。
 
 对照 [VideoDepacketizer.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/VideoDepacketizer.c) 的参考帧失效处理。丢失不可修复的帧时请求 IDR，丢弃依赖丢失参考帧的画面。控制通道通知已发送帧号，用于发现整个尾帧丢失。持续约 1 秒没有恢复则切换到 TCP 并重新请求关键帧。键鼠、配对与反馈始终经 TCP 发送。未实现公网发现、打洞或中继。
 
 实测通过 UDP 真实套接字回环、分片乱序与重复、篡改拒收、逐个分片模拟丢失、组内丢失两个分片、末帧全丢、IDR 请求及切回 TCP。见 [udp.rs](../src-tauri/src/udp.rs) 和 [transport.rs](../src-tauri/src/transport.rs) 的测试。桌面采集测试也确认实际协商 UDP，并在主动要求回退后继续收到解码画面。
 
+## 0.4.0 网络反馈与实测
+
+参考 [ControlStream.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/ControlStream.c) 的 lossStatsThreadFunc 和 RTT 追踪、Sunshine stream.cpp 的包发送节奏、Moonlight Qt session.cpp 的网络状态提示。以下算法与阈值由 LinkPlay 自行实现。
+
+- 控制通道约每 250 ms 采样，统计往返时间、UDP 相对传输延迟、已修复分片及丢失帧数。相对延迟以会话最低值为基准，无需两端时钟同步。界面 RTT 包含应用调度时间，不能代表操作到显示的端到端延迟。
+- 遇到丢帧、较高纠错比例或连续排队时，目标码率降至当前值的 70%，下限 500 kbps。连续四次稳定反馈后逐步加回，上限取自用户选择。调整 Windows ICodecAPI 或 OpenH264 运行时参数。UDP 按包含冗余数据和 IPv4/UDP 头的大小安排发送时间，允许短暂突发。目标值不保证瞬时带宽。
+- 默认每 1800 帧设置周期关键帧，发生不可修复丢失时单独请求 IDR。动态检测依赖接收端反馈，未实现路由探测、带宽预留或公网中继。
+
+本机测试结果如下。
+
+1. 控制器模拟往返时间从 30 ms 升至 95 ms，并加入分片恢复和整帧丢失，目标从 5000 降到 1200 kbps，持续稳定后升回 5000 kbps。
+2. 临时只读回环窗口在 5 Mbps 上限下，连续 10 帧各丢首片并额外丢失 1 个完整帧。接收端修复 10 片，报告丢失 1 帧，维持 UDP。目标降至 2450 kbps 后逐步回升，恢复后有两个 59 FPS 窗口。该次运行还出现 1 FPS 的低活动采样。
+3. 独立移动色块和动态窗口、主屏 1920×1080、输出 1280×720、上限 1 Mbps。定期关键帧间隔从 180 调到 1800 后，首个有效绘制窗口 32 FPS，随后十个一秒窗口 58–59 FPS。此测试时长未覆盖新的完整周期。使用软件编码、本机回环，不能外推到真实公网和高运动游戏。
+
 ## 后续参考方向
 
 - 低延迟阶段优先对照 Sunshine 的显存纹理直通硬件 H.264 编码，减少 CPU 回读。
-- 音视频同步、拥塞控制、丢包恢复和多显示器坐标映射需要分别验证。未完成前不把手机兼容或生产级远程桌面列为已实现。
+- 音视频同步、多显示器坐标映射待开发。拥塞控制、丢包恢复还需要真实跨机网络验证。未完成前不把手机兼容或生产级远程桌面列为已实现。
 - 安全加固需要带外认证主机身份或 PAKE。当前随机访问码能够阻止普通误连，但不能抵抗能主动中间人篡改握手的攻击者。

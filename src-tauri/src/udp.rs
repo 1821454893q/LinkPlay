@@ -11,7 +11,7 @@ const PARITY: u16 = 1 << 15;
 const LIMIT: usize = 2 * 1024 * 1024;
 const WINDOW: u32 = 5;
 const WAIT: Duration = Duration::from_millis(45);
-const HEADER: usize = 10;
+const HEADER: usize = 14;
 
 fn nonce(header: &[u8]) -> [u8; 12] {
     let mut n = [0; 12];
@@ -23,12 +23,14 @@ fn nonce(header: &[u8]) -> [u8; 12] {
 pub struct Sender {
     cipher: ChaCha20Poly1305,
     next: u32,
+    epoch: Instant,
 }
 impl Sender {
     pub fn new(key: &[u8; 32]) -> Self {
         Self {
             cipher: ChaCha20Poly1305::new(key.into()),
             next: 0,
+            epoch: Instant::now(),
         }
     }
     pub fn send(
@@ -48,6 +50,7 @@ impl Sender {
             packet.extend_from_slice(&id.to_be_bytes());
             packet.extend_from_slice(&index.to_be_bytes());
             packet.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+            packet.extend_from_slice(&(self.epoch.elapsed().as_millis() as u32).to_be_bytes());
             packet.extend_from_slice(data);
             let (head, body) = packet.split_at_mut(HEADER);
             let tag = self
@@ -74,6 +77,7 @@ impl Sender {
 
 struct Frame {
     first: Instant,
+    progress: Instant,
     len: usize,
     data: Vec<Option<Vec<u8>>>,
     parity: Vec<Option<Vec<u8>>>,
@@ -84,6 +88,7 @@ impl Frame {
         let count = len.div_ceil(PAYLOAD);
         Self {
             first,
+            progress: first,
             len,
             data: vec![None; count],
             parity: vec![None; count.div_ceil(GROUP)],
@@ -146,6 +151,10 @@ pub struct Queue {
     pub repaired: u32,
     pub dropped: u32,
     pub packets: u32,
+    epoch: Instant,
+    min_transit: i64,
+    delay: u32,
+    last_media: Option<Instant>,
 }
 impl Queue {
     pub fn new(key: &[u8; 32]) -> Self {
@@ -159,6 +168,21 @@ impl Queue {
             repaired: 0,
             dropped: 0,
             packets: 0,
+            epoch: Instant::now(),
+            min_transit: i64::MAX,
+            delay: 0,
+            last_media: None,
+        }
+    }
+    pub fn sample(&self) -> crate::congestion::Sample {
+        let recent = self
+            .last_media
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+        crate::congestion::Sample {
+            packets: self.packets,
+            repaired: self.repaired,
+            dropped: self.dropped,
+            delay: if recent { self.delay } else { 0 },
         }
     }
     pub fn watermark(&mut self, next: u32, now: Instant) {
@@ -182,7 +206,7 @@ impl Queue {
         }
         let id = u32::from_be_bytes(head[..4].try_into().unwrap());
         let index = u16::from_be_bytes(head[4..6].try_into().unwrap());
-        let len = u32::from_be_bytes(head[6..].try_into().unwrap()) as usize;
+        let len = u32::from_be_bytes(head[6..10].try_into().unwrap()) as usize;
         if id < self.next || id == u32::MAX || len == 0 || len > LIMIT {
             return false;
         }
@@ -191,6 +215,13 @@ impl Queue {
         if pos >= len || body.len() != (len - pos).min(PAYLOAD) {
             return false;
         }
+        let stamp = u32::from_be_bytes(head[10..14].try_into().unwrap());
+        let elapsed = now.saturating_duration_since(self.epoch).as_millis() as u32;
+        let transit = elapsed.wrapping_sub(stamp) as i32 as i64;
+        self.min_transit = self.min_transit.min(transit);
+        self.last_media = Some(now);
+        let excess = (transit - self.min_transit).min(5000) as u32;
+        self.delay = (self.delay * 3 + excess) / 4;
         if id - self.next >= WINDOW {
             let start = id - WINDOW + 1;
             self.dropped = self.dropped.saturating_add(start - self.next);
@@ -207,6 +238,7 @@ impl Queue {
         if f.len != len {
             return false;
         }
+        f.progress = now;
         self.packets = self.packets.saturating_add(1);
         self.repaired += u32::from(f.add(index, body));
         true
@@ -230,6 +262,15 @@ impl Queue {
             return Some(Event::Frame(unit));
         }
         let since = *self.gap_since.get_or_insert(now);
+        // A paced IDR can last longer than the reorder budget. While this
+        // is the newest frame, measure inactivity instead of total send time.
+        let since = if self.next + 1 == self.watermark {
+            self.frames.get(&self.next).map_or(since, |f| {
+                f.progress.min(f.first + Duration::from_millis(1500))
+            })
+        } else {
+            since
+        };
         if now.saturating_duration_since(since) < WAIT {
             return None;
         }
@@ -285,6 +326,25 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn paced_keyframe_is_not_mistaken_for_a_gap() {
+        let now = Instant::now();
+        let frame = vec![56; 60_000];
+        let mut q = Queue::new(&[7; 32]);
+        let mut result = None;
+        for (i, mut p) in packets(&frame).into_iter().enumerate() {
+            let time = now + Duration::from_millis(10 * i as u64);
+            q.push(&mut p, time);
+            match q.poll(time) {
+                Some(Event::Gap) => panic!("false loss while the frame is still arriving"),
+                Some(Event::Frame(data)) => result = Some(data),
+                None => {}
+            }
+        }
+        assert_eq!(result, Some(frame));
+        assert_eq!(q.dropped, 0);
+    }
+
     #[test]
     fn expires_burst_and_missing_tail() {
         let now = Instant::now();

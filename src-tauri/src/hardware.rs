@@ -130,7 +130,7 @@ impl Device {
                 let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &true.into());
                 let _ = api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &0u32.into());
                 let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &0u32.into());
-                let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &180u32.into());
+                let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &crate::video::GOP.into());
             }
             let out = media(w, h, &MFVideoFormat_H264)?;
             out.SetUINT32(&MF_MT_AVG_BITRATE, bps)?;
@@ -217,6 +217,15 @@ impl Hardware {
             }
         }
         Err(E_FAIL.into())
+    }
+
+    pub fn bitrate(&self, bps: u32) -> Result<()> {
+        unsafe {
+            self.device
+                .transform
+                .cast::<ICodecAPI>()?
+                .SetValue(&CODECAPI_AVEncCommonMeanBitRate, &bps.into())
+        }
     }
 
     pub fn force_idr(&self) -> Result<()> {

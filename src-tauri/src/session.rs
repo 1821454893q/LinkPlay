@@ -1,5 +1,6 @@
 use crate::{
     capture::Capturer,
+    congestion::Controller,
     input::{Injector, InputMessage},
     protocol::{Connection, PORT},
     transport::{self, Item, ReceiverLoop},
@@ -28,6 +29,8 @@ pub struct Status {
     pub control: bool,
     pub width: u32,
     pub height: u32,
+    pub kbps: u32,
+    pub rtt: u32,
     pub hardware: bool,
     pub udp: bool,
     pub repaired: u32,
@@ -276,6 +279,9 @@ fn host_connection(
         s.height = height as u32;
     });
 
+    let feedback = requested["feedback"] == true;
+    let rate = Arc::new(Mutex::new(Controller::new(mbps)));
+    let reader_rate = rate.clone();
     let reader_connection = connection.clone();
     let reader_stop = shared.stop.clone();
     let refresh = Arc::new(AtomicBool::new(false));
@@ -291,6 +297,9 @@ fn host_connection(
                             let _ = injector.apply(message);
                         }
                     }
+                }
+                Ok(cmd) if feedback && cmd.first() == Some(&8) => {
+                    reader_rate.lock().unwrap().feedback(&cmd)
                 }
                 Ok(cmd) if cmd == [5] => idr.store(true, Ordering::Release),
                 Ok(cmd) if cmd == [6] => tcp.store(true, Ordering::Release),
@@ -327,6 +336,11 @@ fn host_connection(
             pending = true;
             last_idr = Some(Instant::now());
         }
+        let kbps = rate.lock().unwrap().kbps;
+        if let Err(error) = capture.bitrate(kbps) {
+            shared.update(|s| s.message = error);
+            break;
+        }
         match capture.grab() {
             Ok(changed) if changed || pending => {
                 let unit = match capture.encode() {
@@ -342,7 +356,7 @@ fn host_connection(
                         break;
                     }
                     if let Some(sender) = &mut udp {
-                        match sender.send(frame_id, &unit) {
+                        match sender.send(frame_id, &unit, kbps) {
                             Ok(n) => bytes += n,
                             Err(_) => {
                                 fallback.store(true, Ordering::Release);
@@ -373,11 +387,19 @@ fn host_connection(
             if connection.send(&mark).is_err() {
                 break;
             }
+            if feedback {
+                let ping = rate.lock().unwrap().ping();
+                if connection.send(&ping).is_err() {
+                    break;
+                }
+            }
             heartbeat = Instant::now();
         }
         if last_report.elapsed() >= Duration::from_secs(1) {
             let fps = (frames as f64 / last_report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
+                s.kbps = kbps;
+                s.rtt = rate.lock().unwrap().rtt;
                 s.hardware = capture.hardware();
                 s.fps = fps;
                 s.bytes = (bytes as f64 / last_report.elapsed().as_secs_f64()) as u64;
@@ -401,6 +423,8 @@ fn host_connection(
             s.pin = code.pin.clone();
             s.phase = "listening".into();
             s.message = "控制端已断开，等待新的连接".into();
+            s.kbps = 0;
+            s.rtt = 0;
             s.hardware = false;
             s.udp = false;
             s.fps = 0;
@@ -564,7 +588,7 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) 
     }
     if let Err(error) = send_json(
         &connection,
-        &serde_json::json!({"type":"auth","pin":pin,"udp":true,"codec":CODEC,"mbps":mbps}),
+        &serde_json::json!({"type":"auth","pin":pin,"feedback":true,"udp":true,"codec":CODEC,"mbps":mbps}),
     ) {
         shared.update(|s| {
             s.phase = "idle".into();
@@ -660,6 +684,15 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) 
     let mut receiver = ReceiverLoop::new(connection.clone(), udp);
     loop {
         let result = match receiver.next() {
+            Ok(Item::Control(p)) if p.len() == 13 && p[0] == 7 => {
+                let stats = receiver.stats().map(|q| q.sample()).unwrap_or_default();
+                let (reply, kbps, rtt) = Controller::reply(&p, stats);
+                shared.update(|s| {
+                    s.kbps = kbps;
+                    s.rtt = rtt;
+                });
+                connection.send(&reply).map(|_| None)
+            }
             Ok(Item::Control(p)) if p == [3] => Ok(None),
             Ok(Item::Control(p)) if p == [6] => {
                 shared.update(|s| s.udp = false);
@@ -903,6 +936,7 @@ mod tests {
             if !control {
                 thread::sleep(Duration::from_secs(6));
                 assert_eq!(client.snapshot().phase, "connected");
+                assert!((500..=5000).contains(&client.snapshot().kbps));
                 assert!(client
                     .0
                     .lock()

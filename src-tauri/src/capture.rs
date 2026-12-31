@@ -138,6 +138,9 @@ impl Capturer {
         }
     }
 
+    pub fn bitrate(&mut self, kbps: u32) -> Result<(), String> {
+        self.encoder.bitrate(kbps)
+    }
     pub fn force_idr(&mut self) {
         self.encoder.force_idr()
     }

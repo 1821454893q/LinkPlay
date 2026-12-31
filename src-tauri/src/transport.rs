@@ -28,6 +28,8 @@ pub struct Listener {
 pub struct VideoSender {
     socket: UdpSocket,
     packets: Sender,
+    pacer: crate::congestion::Pacer,
+    control: Arc<Connection>,
 }
 impl Listener {
     pub fn bind(local: SocketAddr, peer: SocketAddr) -> Option<Self> {
@@ -50,7 +52,7 @@ impl Listener {
 
     // The probe and key are delivered over the authenticated control channel.
     // Verify bidirectional reachability before transmitting any video.
-    pub fn negotiate(self, control: &Connection) -> Result<Option<VideoSender>, String> {
+    pub fn negotiate(self, control: &Arc<Connection>) -> Result<Option<VideoSender>, String> {
         let mut buf = [0; 32];
         let challenge: [u8; 16] = rand::random();
         let started = Instant::now();
@@ -76,13 +78,27 @@ impl Listener {
         Ok(ok.then(|| VideoSender {
             socket: self.socket,
             packets: Sender::new(&self.offer.key),
+            pacer: crate::congestion::Pacer::new(),
+            control: control.clone(),
         }))
     }
 }
 impl VideoSender {
-    pub fn send(&mut self, id: u32, unit: &[u8]) -> io::Result<u64> {
-        self.packets
-            .send(id, unit, |p| self.socket.send(p).map(|_| ()))
+    pub fn send(&mut self, id: u32, unit: &[u8], kbps: u32) -> io::Result<u64> {
+        let start = Instant::now();
+        self.packets.send(id, unit, |p| {
+            if start.elapsed() > Duration::from_millis(1400) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let wait = self.pacer.schedule(Instant::now(), p.len() + 28, kbps);
+            if wait >= Duration::from_millis(1) {
+                thread::sleep(wait);
+            }
+            if self.control.is_closed() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.socket.send(p).map(|_| ())
+        })
     }
 }
 
@@ -288,8 +304,8 @@ mod tests {
                     .unwrap();
             }
             assert_eq!(c.receive().unwrap(), [5]);
-            stream.send(2, &[0, 0, 1, 0x41]).unwrap(); // dependent frame is unusable
-            stream.send(3, &[0, 0, 1, 0x65]).unwrap();
+            stream.send(2, &[0, 0, 1, 0x41], 5000).unwrap(); // dependent frame is unusable
+            stream.send(3, &[0, 0, 1, 0x65], 5000).unwrap();
             // Complete outage including the last update. No more video follows.
             c.send(&[3, 0, 0, 0, 5]).unwrap();
             loop {

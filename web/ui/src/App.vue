@@ -2,8 +2,8 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
-type Status = { phase: string; message: string; pin: string; control: boolean; width: number; height: number; udp:boolean; repaired:number; dropped:number; hardware: boolean; fps: number; bytes: number }
-const idle = (): Status => ({phase:'idle',message:'',pin:'',control:false,width:0,height:0,udp:false,repaired:0,dropped:0,hardware:false,fps:0,bytes:0})
+type Status = { phase: string; message: string; pin: string; control: boolean; width: number; height: number; kbps:number; rtt:number; udp:boolean; repaired:number; dropped:number; hardware: boolean; fps: number; bytes: number }
+const idle = (): Status => ({phase:'idle',message:'',pin:'',control:false,width:0,height:0,kbps:0,rtt:0,udp:false,repaired:0,dropped:0,hardware:false,fps:0,bytes:0})
 const host = ref(false)
 const displays = ref('等待检测')
 const ips = ref<string[]>([])
@@ -240,7 +240,7 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
 
 <template>
   <main :class="{desktop: status.phase === 'connected' && !host}">
-    <header><b>◩　LinkPlay</b><small>{{ isTauri() ? 'Windows 桌面端' : '浏览器预览' }} · 0.3.0</small></header>
+    <header><b>◩　LinkPlay</b><small>{{ isTauri() ? 'Windows 桌面端' : '浏览器预览' }} · 0.4.0</small></header>
     <h1>远程桌面</h1>
     <nav>
       <button :disabled="status.phase !== 'idle' || busy" :class="{active:!host}" @click="switchMode(false)">控制其他设备</button>
@@ -271,7 +271,7 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
         <p>输入被控端显示的 IPv4 地址和六位访问码。两端均使用同一个 LinkPlay，不调用外部串流程序。</p>
         <label>目标 IPv4 <input v-model.trim="ip" placeholder="192.168.1.20" inputmode="decimal"></label>
         <label>访问码 <input v-model.trim="pin" type="password" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="六位数字"></label>
-        <label>目标码率 <select v-model.number="mbps">
+        <label>码率上限 <select v-model.number="mbps">
           <option v-for="rate in [1, 2, 5, 10, 20]" :key="rate" :value="rate">{{ rate }} Mbps</option>
         </select></label>
         <button class="active" :disabled="busy || !ip || pin.length !== 6 || !isTauri()" @click="connect">连接桌面</button>
@@ -285,7 +285,9 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
           <span>{{ status.control ? '键鼠已授权：点击画面操作' : '仅观看模式' }} · 解码 {{ status.fps }} / 绘制 {{ drawnFps }} FPS · {{ status.udp ? "UDP" : "TCP" }} {{ (status.bytes * 8 / 1e6).toFixed(2) }} Mbps</span>
           <button class="stop" @click="stop">断开连接</button>
         </div>
-        <small v-if="status.udp">已修复 {{ status.repaired }} 个分片 · 丢弃 {{ status.dropped }} 帧</small>
+        <small v-if="status.kbps">往返 {{ status.rtt }} ms · 目标 {{ (status.kbps / 1000).toFixed(2) }} Mbps
+          <template v-if="status.udp"> · 已修复 {{ status.repaired }} 个分片 · 丢弃 {{ status.dropped }} 帧</template>
+        </small>
         <canvas v-if="hasFrame" ref="viewer" class="viewer" aria-label="远程电脑桌面" draggable="false" tabindex="0"
           @blur="releaseInput" @mousemove="onMove" @mousedown="onButton($event, true)" @mouseup="onButton($event, false)" @contextmenu.prevent
           @wheel.prevent="onWheel" @keydown="onKey" @keyup="onKey" />

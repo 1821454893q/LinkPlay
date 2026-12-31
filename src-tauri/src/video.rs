@@ -7,6 +7,9 @@ use openh264::{
 };
 use std::time::Instant;
 
+// Receiver requests IDR immediately on a gap. Keep periodic keyframes sparse
+// to avoid a large bitrate spike every few seconds on slow uplinks.
+pub const GOP: u32 = 1800;
 pub const CODEC: &str = "h264-annexb-v1";
 
 pub struct Encoder {
@@ -15,6 +18,7 @@ pub struct Encoder {
     yuv: YUVBuffer,
     start: Instant,
     started: bool,
+    kbps: u32,
 }
 
 impl Encoder {
@@ -22,25 +26,64 @@ impl Encoder {
         if !(16..=1280).contains(&w) || !(16..=2160).contains(&h) || (w | h) & 1 != 0 {
             return Err("H.264 画面尺寸不受支持".into());
         }
+        let kbps = mbps.clamp(1, 20) * 1000;
+        Ok(Self {
+            codec: Self::software(kbps * 1000)?,
+            hardware: crate::hardware::Hardware::new(w, h, kbps * 1000).ok(),
+            yuv: YUVBuffer::new(w, h),
+            start: Instant::now(),
+            started: false,
+            kbps,
+        })
+    }
+
+    fn software(bps: u32) -> Result<openh264::encoder::Encoder, String> {
         let config = EncoderConfig::new()
             .usage_type(UsageType::ScreenContentRealTime)
             .rate_control_mode(RateControlMode::Bitrate)
-            .bitrate(BitRate::from_bps(mbps.clamp(1, 20) * 1_000_000))
+            .bitrate(BitRate::from_bps(bps))
             .max_frame_rate(FrameRate::from_hz(60.))
             .skip_frames(true)
             .adaptive_quantization(false)
             .background_detection(false)
             .complexity(Complexity::Low)
-            .intra_frame_period(IntraFramePeriod::from_num_frames(180));
-        let codec = openh264::encoder::Encoder::with_api_config(OpenH264API::from_source(), config)
-            .map_err(|e| format!("无法创建 H.264 编码器：{e}"))?;
-        Ok(Self {
-            codec,
-            hardware: crate::hardware::Hardware::new(w, h, mbps.clamp(1, 20) * 1_000_000).ok(),
-            yuv: YUVBuffer::new(w, h),
-            start: Instant::now(),
-            started: false,
-        })
+            .intra_frame_period(IntraFramePeriod::from_num_frames(GOP));
+        openh264::encoder::Encoder::with_api_config(OpenH264API::from_source(), config)
+            .map_err(|e| format!("无法创建 H.264 编码器：{e}"))
+    }
+
+    pub fn bitrate(&mut self, kbps: u32) -> Result<(), String> {
+        use openh264_sys2::{SBitrateInfo, ENCODER_OPTION_BITRATE, SPATIAL_LAYER_ALL};
+        if self.kbps == kbps {
+            return Ok(());
+        }
+        let bps = kbps.clamp(500, 20_000) * 1000;
+        self.kbps = kbps;
+        if let Some(gpu) = &self.hardware {
+            if gpu.bitrate(bps).is_ok() {
+                return Ok(());
+            }
+            self.hardware = None;
+        }
+        if self.started {
+            let mut rate = SBitrateInfo {
+                iLayer: SPATIAL_LAYER_ALL,
+                iBitrate: bps as i32,
+            };
+            // OpenH264 consumes SBitrateInfo synchronously. The encoder is
+            // exclusively owned by this thread and has already seen a frame.
+            let status = unsafe {
+                self.codec
+                    .raw_api()
+                    .set_option(ENCODER_OPTION_BITRATE, (&raw mut rate).cast())
+            };
+            if status == 0 {
+                return Ok(());
+            }
+        }
+        self.codec = Self::software(bps)?;
+        self.started = false;
+        Ok(())
     }
 
     pub fn force_idr(&mut self) {
@@ -61,7 +104,10 @@ impl Encoder {
         if let Some(gpu) = &mut self.hardware {
             match gpu.encode(&self.yuv, (self.start.elapsed().as_nanos() / 100) as i64) {
                 Ok(unit) => return Ok(unit),
-                Err(_) => self.hardware = None, // Fresh software encoder starts with an IDR.
+                Err(_) => {
+                    self.hardware = None;
+                    self.codec = Self::software(self.kbps * 1000)?;
+                } // Fresh software encoder starts with an IDR.
             }
         }
         self.started = true;
@@ -164,6 +210,22 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(sizes[1] < sizes[0], "{sizes:?}");
+    }
+
+    #[test]
+    fn changes_rate_and_forces_recovery_frame() {
+        let mut encoder = Encoder::new(320, 180, 5).unwrap();
+        encoder.hardware = None;
+        let frame = vec![80; 320 * 180 * 4];
+        encoder.encode(&frame).unwrap();
+        encoder.bitrate(1200).unwrap();
+        assert!(encoder.started);
+        encoder.force_idr();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let bytes = encoder.encode(&frame).unwrap();
+        assert!(crate::hardware::has_nal(&bytes, 5));
+        let mut fresh = openh264::decoder::Decoder::new().unwrap();
+        assert!(fresh.decode(&bytes).unwrap().is_some());
     }
 
     #[test]

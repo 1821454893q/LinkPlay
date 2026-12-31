@@ -95,6 +95,9 @@ impl Capturer {
         }
     }
 
+    pub fn encoded_size(&self) -> (u32, u32) {
+        (self.scaled.width as u32, self.scaled.height as u32)
+    }
     pub fn dimensions(&self) -> (i32, i32, i32, i32) {
         (self.origin_x, self.origin_y, self.width, self.height)
     }

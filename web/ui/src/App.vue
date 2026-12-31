@@ -2,12 +2,14 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
-type Status = { phase: string; message: string; pin: string; control: boolean; width: number; height: number; kbps:number; rtt:number; udp:boolean; repaired:number; dropped:number; hardware: boolean; fps: number; bytes: number }
+type Status = { pairing?:boolean; phase: string; message: string; pin: string; control: boolean; width: number; height: number; kbps:number; rtt:number; udp:boolean; repaired:number; dropped:number; hardware: boolean; fps: number; bytes: number }
 const idle = (): Status => ({phase:'idle',message:'',pin:'',control:false,width:0,height:0,kbps:0,rtt:0,udp:false,repaired:0,dropped:0,hardware:false,fps:0,bytes:0})
 const host = ref(false)
 const displays = ref('等待检测')
 const ips = ref<string[]>([])
 const status = ref<Status>(idle())
+const moonlight = ref(false)
+const phonePin = ref('')
 const allowControl = ref(false)
 const mbps = ref(5)
 const ip = ref('')
@@ -57,15 +59,25 @@ function clearFrame() {
 async function stop() {
   releaseInput()
   try { await invoke('stop') } catch (e) { status.value.message = String(e) }
+  phonePin.value = ''
   status.value = idle()
   clearFrame()
+}
+
+async function submitPhonePin() {
+  if (busy.value || !/^\d{4}$/.test(phonePin.value)) return
+  busy.value = true
+  try {
+    await invoke('moonlight_pin', {pin: phonePin.value})
+  } catch (e) { status.value.message = String(e) }
+  finally { phonePin.value = ''; busy.value = false }
 }
 
 async function startHost() {
   if (busy.value) return
   busy.value = true
   try {
-    status.value = await invoke<Status>('start_host', {control: allowControl.value})
+    status.value = await invoke<Status>('start_host', {control: allowControl.value, moonlight: moonlight.value})
   } catch (e) { status.value.message = String(e) }
   finally { busy.value = false }
 }
@@ -167,6 +179,7 @@ async function pollStatus() {
       const before = generation
       const next = await invoke<Status>('status')
       if (before !== generation) return void window.setTimeout(pollStatus, 250)
+      if (!next.pairing) phonePin.value = ''
       if (next.phase === 'connected') pin.value = ''
       status.value = next
       if (next.phase !== 'connected') clearFrame()
@@ -251,15 +264,21 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
       <p>本机 IPv4　<strong>{{ ips.join('　') || '未检测到局域网地址' }}</strong></p>
       <p v-if="status.phase === 'idle' && status.message" role="status">{{ status.message }}</p>
       <template v-if="status.phase === 'idle'">
-        <p>共享当前主显示器。连接通过 Noise 加密并核对访问码；使用 H.264 视频，最大宽度 1280，静止时减少发送。</p>
+        <label><input type="checkbox" v-model="moonlight">使用 iOS Moonlight 连接（Tailscale）</label>
+        <p v-if="moonlight">开启共享后，在手机 Moonlight 中手动添加下方提示的地址，再把手机显示的四位 PIN 输入这里。只共享主屏画面，不传声音。停止共享后需重新配对。</p>
+        <p v-else>共享当前主显示器。连接通过 Noise 加密并核对访问码；使用 H.264 视频，最大宽度 1280，静止时减少发送。</p>
         <label><input type="checkbox" v-model="allowControl">允许控制端操作键盘和鼠标</label>
 
       </template>
       <template v-else>
-        <template v-if="status.phase === 'listening'">
+        <template v-if="!moonlight && status.phase === 'listening'">
           <p>一次性访问码</p><strong class="code">{{ status.pin }}</strong>
         </template>
         <p>{{ status.control ? '已授权键鼠' : '仅观看' }} · {{ status.message }}</p>
+        <form v-if="status.pairing" @submit.prevent="submitPhonePin">
+          <label>手机 PIN <input v-model="phonePin" type="password" inputmode="numeric" autocomplete="off" maxlength="4" placeholder="四位数字"></label>
+          <button class="active" :disabled="busy || !/^\d{4}$/.test(phonePin)">确认配对</button>
+        </form>
         <p v-if="status.phase === 'connected'">{{ status.udp ? "UDP" : "TCP" }} · {{ status.hardware ? "GPU 硬编" : "OpenH264 软编" }} · {{ status.width }} × {{ status.height }} · 发送 {{ status.fps }} FPS · {{ (status.bytes * 8 / 1e6).toFixed(2) }} Mbps</p>
       </template>
       <button v-if="status.phase === 'idle'" class="active" :disabled="busy || !isTauri()" @click="startHost">开启共享</button>

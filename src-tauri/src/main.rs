@@ -36,6 +36,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             display_count,
             session::start_host,
+            session::moonlight_pin,
             session::connect,
             session::stop,
             session::status,

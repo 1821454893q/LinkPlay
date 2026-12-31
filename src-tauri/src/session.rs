@@ -1,3 +1,4 @@
+mod moonlight;
 use crate::{
     capture::Capturer,
     congestion::Controller,
@@ -24,6 +25,7 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(1_000_000 / 60);
 
 #[derive(Clone, Serialize, Default)]
 pub struct Status {
+    pub pairing: bool,
     pub phase: String,
     pub message: String,
     pub pin: String,
@@ -44,6 +46,7 @@ struct Shared {
     stop: Arc<AtomicBool>,
     status: Mutex<Status>,
     connection: Mutex<Option<Arc<Connection>>>,
+    moon_pin: Mutex<Option<String>>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
     frame: Mutex<Option<Vec<u8>>>,
 }
@@ -55,6 +58,7 @@ impl Shared {
             status: Mutex::new(status),
             connection: Mutex::new(None),
             worker: Mutex::new(None),
+            moon_pin: Mutex::new(None),
             frame: Mutex::new(None),
         })
     }
@@ -86,6 +90,10 @@ pub struct Session(Mutex<Option<Arc<Shared>>>);
 
 #[tauri::command]
 pub fn addresses() -> Vec<String> {
+    adapter_addresses(false)
+}
+
+fn adapter_addresses(tailscale_only: bool) -> Vec<String> {
     let Some(system) = std::env::var_os("SystemRoot") else {
         return vec![];
     };
@@ -97,9 +105,19 @@ pub fn addresses() -> Vec<String> {
         return vec![];
     };
     use std::os::windows::process::CommandExt;
-    String::from_utf8_lossy(&output.stdout)
+    parse_adapters(&String::from_utf8_lossy(&output.stdout),tailscale_only)
+}
+
+fn parse_adapters(output:&str,tailscale_only:bool)->Vec<String>{
+    let mut tailscale=false;
+    output
         .lines()
-        .filter(|line| line.contains("IPv4"))
+        .filter(|line|{
+            if !line.starts_with(char::is_whitespace)&&line.trim_end().ends_with(':'){
+                tailscale=line.to_ascii_lowercase().contains("tailscale");
+            }
+            (!tailscale_only||tailscale)&&line.contains("IPv4")
+        })
         .filter_map(|line| line.split_once(':')?.1.trim().parse::<Ipv4Addr>().ok())
         .filter(|ip| !ip.is_loopback() && !ip.is_link_local())
         .map(|ip| ip.to_string())
@@ -522,7 +540,27 @@ impl Drop for Session {
 }
 
 #[tauri::command]
-pub fn start_host(state: tauri::State<Session>, control: bool) -> Result<Status, String> {
+pub fn moonlight_pin(state: tauri::State<Session>, pin: String) -> Result<(), String> {
+    if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("请输入手机显示的四位 PIN".into());
+    }
+    let slot = state.0.lock().unwrap();
+    let shared = slot
+        .as_ref()
+        .filter(|s| s.status.lock().unwrap().pairing)
+        .ok_or("当前没有配对请求")?;
+    *shared.moon_pin.lock().unwrap() = Some(pin);
+    Ok(())
+}
+#[tauri::command]
+pub fn start_host(
+    state: tauri::State<Session>,
+    control: bool,
+    moonlight: Option<bool>,
+) -> Result<Status, String> {
+    if moonlight.unwrap_or(false) {
+        return state.start(|| moonlight::begin(control));
+    }
     state.start(|| {
         let listener = TcpListener::bind(("0.0.0.0", PORT))
             .map_err(|e| format!("无法监听端口 {PORT}：{e}"))?;

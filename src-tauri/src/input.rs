@@ -15,6 +15,7 @@ use windows_sys::Win32::UI::{
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum InputMessage {
+    Relative { dx: i16, dy: i16 },
     Move { x: f64, y: f64 },
     Button { button: u8, down: bool },
     Wheel { delta: i32 },
@@ -81,6 +82,9 @@ fn extended(vk: u16) -> bool {
 impl Injector {
     pub fn apply(&mut self, message: InputMessage) -> Result<(), String> {
         match message {
+            InputMessage::Relative { dx, dy } => {
+                send(mouse(dx.into(), dy.into(), 0, MOUSEEVENTF_MOVE))
+            }
             InputMessage::Move { x, y } => {
                 if !x.is_finite() || !y.is_finite() {
                     return Err("鼠标坐标无效".into());

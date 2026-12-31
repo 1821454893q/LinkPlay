@@ -1,6 +1,6 @@
 # LinkPlay
 
-[项目说明与路线图](docs/README.md) · [技术架构](docs/architecture.md) · [M1 本机双屏预览与验收](docs/capture.md)
+[Sunshine 与 Moonlight 互通方案](docs/interop.md) · [项目说明与路线图](docs/README.md) · [技术架构](docs/architecture.md) · [M1 本机双屏预览与验收](docs/capture.md)
 
 Vue 3 + TypeScript + Vite 提供界面，Tauri 2 + Rust 通过 windows-sys 读取 Windows 活动显示器数量。当前版本仅用于本机开发验证，未实现远程连接、屏幕传输或输入控制。
 

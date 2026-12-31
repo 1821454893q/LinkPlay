@@ -1,0 +1,29 @@
+{
+  "rust-analyzer.linkedProjects": [
+    "src-tauri/Cargo.toml"
+  ],
+  "rust-analyzer.server.extraEnv": {
+    "CARGO_HOME": "E:\\c++\\Rust\\cargo",
+    "RUSTUP_HOME": "E:\\c++\\Rust\\rustup",
+    "PATH": "E:\\c++\\Rust\\cargo\\bin;E:\\c++\\Rust\\bin;${env:PATH}",
+    "LINKPLAY_RESOURCE_BIN": "E:\\c++\\mingw64\\bin"
+  },
+  "terminal.integrated.env.windows": {
+    "CARGO_HOME": "E:\\c++\\Rust\\cargo",
+    "RUSTUP_HOME": "E:\\c++\\Rust\\rustup",
+    "PATH": "E:\\c++\\Rust\\cargo\\bin;E:\\c++\\Rust\\bin;${env:PATH}",
+    "LINKPLAY_RESOURCE_BIN": "E:\\c++\\mingw64\\bin"
+  },
+  "files.watcherExclude": {
+    "**/build/**": true,
+    "**/src-tauri/target/**": true
+  },
+  "files.exclude": {
+    "build": true,
+    "src-tauri/target": true
+  },
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.formatOnSave": true
+  }
+}

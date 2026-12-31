@@ -1,0 +1,46 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "LinkPlay build",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": [
+        "/d",
+        "/c",
+        "linkplay.cmd",
+        "build"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "LinkPlay dev",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": [
+        "/d",
+        "/c",
+        "linkplay.cmd",
+        "dev"
+      ],
+      "problemMatcher": []
+    },
+    {
+      "label": "LinkPlay test",
+      "type": "process",
+      "command": "cmd.exe",
+      "args": [
+        "/d",
+        "/c",
+        "linkplay.cmd",
+        "test"
+      ],
+      "group": "test",
+      "problemMatcher": []
+    }
+  ]
+}

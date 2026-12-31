@@ -1,0 +1,13 @@
+/build/
+/node_modules/
+/web/ui/dist/
+/src-tauri/target/
+/src-tauri/gen/
+.env
+.env.*
+!.env.example
+*.log
+*.pem
+*.key
+*.pfx
+*.p12

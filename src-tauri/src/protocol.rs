@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const PORT: u16 = 47991;
@@ -16,19 +16,48 @@ const NOISE: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const MAX_WIRE: usize = 65535;
 const TAG: usize = 16;
 
-fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+fn read_exact(
+    stream: &mut TcpStream,
+    mut bytes: &mut [u8],
+    stop: &AtomicBool,
+    deadline: Instant,
+) -> Result<(), String> {
+    while !bytes.is_empty() {
+        if stop.load(Ordering::Acquire) {
+            return Err("连接已停止".into());
+        }
+        if Instant::now() >= deadline {
+            return Err("接收超时".into());
+        }
+        match stream.read(bytes) {
+            Ok(0) => return Err("对端已关闭连接".into()),
+            Ok(n) => bytes = &mut bytes[n..],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(format!("接收消息失败：{e}")),
+        }
+    }
+    Ok(())
+}
+
+fn read_frame(stream: &mut TcpStream, stop: &AtomicBool) -> Result<Vec<u8>, String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
     let mut len = [0u8; 2];
-    stream
-        .read_exact(&mut len)
-        .map_err(|e| format!("接收消息失败：{e}"))?;
+    read_exact(stream, &mut len, stop, deadline)?;
     let len = u16::from_be_bytes(len) as usize;
     if !(TAG..=MAX_WIRE).contains(&len) {
         return Err("消息长度无效".into());
     }
     let mut bytes = vec![0; len];
-    stream
-        .read_exact(&mut bytes)
-        .map_err(|e| format!("读取消息失败：{e}"))?;
+    read_exact(stream, &mut bytes, stop, deadline)?;
     Ok(bytes)
 }
 
@@ -43,7 +72,11 @@ fn write_frame(stream: &mut TcpStream, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("发送消息失败：{e}"))
 }
 
-fn handshake(stream: &mut TcpStream, initiator: bool) -> Result<TransportState, String> {
+fn handshake(
+    stream: &mut TcpStream,
+    initiator: bool,
+    stop: &AtomicBool,
+) -> Result<TransportState, String> {
     let builder = Builder::new(NOISE.parse().map_err(|_| "Noise 参数无效")?);
     let keypair = builder
         .generate_keypair()
@@ -64,7 +97,7 @@ fn handshake(stream: &mut TcpStream, initiator: bool) -> Result<TransportState, 
             .write_message(&[], &mut output)
             .map_err(|e| e.to_string())?;
         write_frame(stream, &output[..n])?;
-        let second = read_frame(stream)?;
+        let second = read_frame(stream, stop)?;
         handshake
             .read_message(&second, &mut output)
             .map_err(|_| "握手校验失败")?;
@@ -73,7 +106,7 @@ fn handshake(stream: &mut TcpStream, initiator: bool) -> Result<TransportState, 
             .map_err(|e| e.to_string())?;
         write_frame(stream, &output[..n])?;
     } else {
-        let first = read_frame(stream)?;
+        let first = read_frame(stream, stop)?;
         handshake
             .read_message(&first, &mut output)
             .map_err(|_| "握手校验失败")?;
@@ -81,7 +114,7 @@ fn handshake(stream: &mut TcpStream, initiator: bool) -> Result<TransportState, 
             .write_message(&[], &mut output)
             .map_err(|e| e.to_string())?;
         write_frame(stream, &output[..n])?;
-        let third = read_frame(stream)?;
+        let third = read_frame(stream, stop)?;
         handshake
             .read_message(&third, &mut output)
             .map_err(|_| "握手确认校验失败")?;
@@ -99,26 +132,34 @@ pub struct Connection {
 }
 
 impl Connection {
-    pub fn connect(target: SocketAddr, timeout: Duration) -> Result<Arc<Self>, String> {
+    pub fn connect(
+        target: SocketAddr,
+        timeout: Duration,
+        stop: &AtomicBool,
+    ) -> Result<Arc<Self>, String> {
         let stream = TcpStream::connect_timeout(&target, timeout)
             .map_err(|e| format!("无法连接 {target}：{e}"))?;
-        Self::establish(stream, true)
+        Self::establish(stream, true, stop)
     }
 
-    pub fn accept(stream: TcpStream) -> Result<Arc<Self>, String> {
-        Self::establish(stream, false)
+    pub fn accept(stream: TcpStream, stop: &AtomicBool) -> Result<Arc<Self>, String> {
+        Self::establish(stream, false, stop)
     }
 
-    fn establish(mut stream: TcpStream, initiator: bool) -> Result<Arc<Self>, String> {
+    fn establish(
+        mut stream: TcpStream,
+        initiator: bool,
+        stop: &AtomicBool,
+    ) -> Result<Arc<Self>, String> {
         stream.set_nodelay(true).map_err(|e| e.to_string())?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_millis(200)))
             .map_err(|e| e.to_string())?;
         stream
             .set_write_timeout(Some(Duration::from_secs(5)))
             .map_err(|e| e.to_string())?;
-        let noise = handshake(&mut stream, initiator)?;
-        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+        let noise = handshake(&mut stream, initiator, stop)?;
+
         let tx = stream.try_clone().map_err(|e| e.to_string())?;
         Ok(Arc::new(Self {
             tx: Mutex::new(tx),
@@ -146,13 +187,17 @@ impl Connection {
         if payload.len() > MAX_WIRE - TAG {
             return Err("单个加密消息过大".into());
         }
+        let mut stream = self.tx.lock().map_err(|_| "发送状态不可用")?;
         let mut noise = self.noise.lock().map_err(|_| "加密状态不可用")?;
         let mut cipher = vec![0u8; payload.len() + TAG];
         let n = noise
             .write_message(payload, &mut cipher)
             .map_err(|e| format!("加密失败：{e}"))?;
-        let mut stream = self.tx.lock().map_err(|_| "发送状态不可用")?;
-        write_frame(&mut stream, &cipher[..n])
+        drop(noise);
+        write_frame(&mut stream, &cipher[..n]).inspect_err(|_| {
+            self.closed.store(true, Ordering::Release);
+            let _ = stream.shutdown(Shutdown::Both);
+        })
     }
 
     pub fn receive(&self) -> Result<Vec<u8>, String> {
@@ -161,7 +206,7 @@ impl Connection {
         }
         let cipher = {
             let mut stream = self.rx.lock().map_err(|_| "接收状态不可用")?;
-            read_frame(&mut stream)?
+            read_frame(&mut stream, &self.closed)?
         };
         let mut plain = vec![0u8; cipher.len()];
         let mut noise = self.noise.lock().map_err(|_| "加密状态不可用")?;
@@ -190,11 +235,12 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (socket, _) = listener.accept().unwrap();
-            let connection = Connection::accept(socket).unwrap();
+            let connection = Connection::accept(socket, &AtomicBool::new(false)).unwrap();
             assert_eq!(connection.receive().unwrap(), b"ping");
             connection.send(b"pong").unwrap();
         });
-        let client = Connection::connect(addr, Duration::from_secs(2)).unwrap();
+        let client =
+            Connection::connect(addr, Duration::from_secs(2), &AtomicBool::new(false)).unwrap();
         client.send(b"ping").unwrap();
         assert_eq!(client.receive().unwrap(), b"pong");
         server.join().unwrap();

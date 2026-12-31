@@ -35,6 +35,7 @@ struct Shared {
     stop: Arc<AtomicBool>,
     status: Mutex<Status>,
     connection: Mutex<Option<Arc<Connection>>>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
     frame: Mutex<Option<Vec<u8>>>,
 }
 
@@ -44,6 +45,7 @@ impl Shared {
             stop: Arc::new(AtomicBool::new(false)),
             status: Mutex::new(status),
             connection: Mutex::new(None),
+            worker: Mutex::new(None),
             frame: Mutex::new(None),
         })
     }
@@ -51,18 +53,21 @@ impl Shared {
     fn update(&self, change: impl FnOnce(&mut Status)) {
         if let Ok(mut status) = self.status.lock() {
             change(&mut status);
-            if let Ok(guard) = self.connection.lock() {
-                if guard.as_ref().is_some_and(|c| c.is_closed()) && status.phase == "connected" {
-                    status.phase = "disconnected".into();
-                }
-            }
         }
+    }
+
+    fn spawn(self: &Arc<Self>, run: impl FnOnce(Arc<Shared>) + Send + 'static) {
+        let shared = self.clone();
+        *self.worker.lock().unwrap() = Some(thread::spawn(move || run(shared)));
     }
 
     fn close(&self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(connection) = self.connection.lock().ok().and_then(|mut slot| slot.take()) {
+        if let Some(connection) = self.connection.lock().unwrap().take() {
             connection.close();
+        }
+        if let Some(worker) = self.worker.lock().unwrap().take() {
+            let _ = worker.join();
         }
     }
 }
@@ -134,7 +139,8 @@ fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_con
         .peer_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_default();
-    let connection = match Connection::accept(socket) {
+    let result = Connection::accept(socket, &shared.stop);
+    let connection = match result {
         Ok(connection) => connection,
         Err(error) => {
             if !shared.stop.load(Ordering::Acquire) {
@@ -228,7 +234,7 @@ fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_con
         while !reader_stop.load(Ordering::Acquire) && !reader_connection.is_closed() {
             match reader_connection.receive() {
                 Ok(packet) if packet.first() == Some(&2) => {
-                    if allow_control {
+                    if allow_control && !reader_stop.load(Ordering::Acquire) {
                         if let Ok(message) = serde_json::from_slice::<InputMessage>(&packet[1..]) {
                             let _ = injector.apply(message);
                         }
@@ -238,6 +244,7 @@ fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_con
                 Err(_) => break,
             }
         }
+        reader_connection.close();
         injector.release_all();
     });
 
@@ -335,28 +342,62 @@ fn begin_host(listener: TcpListener, control: bool, pin: String) -> Arc<Shared> 
         control,
         ..Status::default()
     });
-    let worker = shared.clone();
-    thread::spawn(move || host_loop(listener, worker, pin, control));
+    shared.spawn(move |worker| host_loop(listener, worker, pin, control));
     shared
 }
 
-fn install(session: &tauri::State<Session>, shared: Arc<Shared>) -> Result<Status, String> {
-    let mut slot = session.0.lock().map_err(|_| "会话状态不可用")?;
-    if slot.is_some() {
-        return Err("请先停止当前连接".into());
+impl Session {
+    fn start(
+        &self,
+        create: impl FnOnce() -> Result<Arc<Shared>, String>,
+    ) -> Result<Status, String> {
+        let mut slot = self.0.lock().map_err(|_| "会话状态不可用")?;
+        if let Some(active) = slot.as_ref() {
+            if active.status.lock().map_err(|_| "状态不可用")?.phase != "idle" {
+                return Err("请先停止当前连接".into());
+            }
+            active.close();
+        }
+        let shared = create()?;
+        let status = shared.status.lock().map_err(|_| "状态不可用")?.clone();
+        *slot = Some(shared);
+        Ok(status)
     }
-    let status = shared.status.lock().map_err(|_| "状态不可用")?.clone();
-    *slot = Some(shared);
-    Ok(status)
+
+    fn stop(&self) {
+        let mut slot = self.0.lock().unwrap();
+        if let Some(shared) = slot.take() {
+            shared.close();
+        }
+    }
+
+    fn snapshot(&self) -> Status {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.status.lock().unwrap().clone())
+            .unwrap_or_else(|| Status {
+                phase: "idle".into(),
+                ..Status::default()
+            })
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 #[tauri::command]
 pub fn start_host(state: tauri::State<Session>, control: bool) -> Result<Status, String> {
-    let listener =
-        TcpListener::bind(("0.0.0.0", PORT)).map_err(|e| format!("无法监听端口 {PORT}：{e}"))?;
-    let pin = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
-    let shared = begin_host(listener, control, pin);
-    install(&state, shared)
+    state.start(|| {
+        let listener = TcpListener::bind(("0.0.0.0", PORT))
+            .map_err(|e| format!("无法监听端口 {PORT}：{e}"))?;
+        let pin = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
+        Ok(begin_host(listener, control, pin))
+    })
 }
 
 #[tauri::command]
@@ -365,20 +406,19 @@ pub fn connect(state: tauri::State<Session>, ip: String, pin: String) -> Result<
         return Err("请输入主机显示的六位访问码".into());
     }
     let target = socket(&ip)?;
-    let shared = Shared::new(Status {
-        phase: "connecting".into(),
-        message: format!("正在连接 {target}"),
-        pin: pin.clone(),
-        ..Status::default()
-    });
-    let worker = shared.clone();
-    let access_code = pin;
-    thread::spawn(move || client_loop(target, access_code, worker));
-    install(&state, shared)
+    state.start(|| {
+        let shared = Shared::new(Status {
+            phase: "connecting".into(),
+            message: format!("正在连接 {target}"),
+            ..Status::default()
+        });
+        shared.spawn(move |worker| client_loop(target, pin, worker));
+        Ok(shared)
+    })
 }
 
 fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
-    let connection = match Connection::connect(target, Duration::from_secs(5)) {
+    let connection = match Connection::connect(target, Duration::from_secs(5), &shared.stop) {
         Ok(connection) => connection,
         Err(error) => {
             shared.update(|s| {
@@ -506,6 +546,14 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
             }
         }
         if report.elapsed() >= Duration::from_secs(1) {
+            // Keep the reverse channel alive even during read-only viewing.
+            if connection.send(&[3]).is_err() {
+                shared.update(|s| {
+                    s.phase = "idle".into();
+                    s.message = "连接已中断".into();
+                });
+                break;
+            }
             let fps = (frames as f64 / report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
                 s.fps = fps;
@@ -524,30 +572,12 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
 
 #[tauri::command]
 pub fn stop(state: tauri::State<Session>) {
-    if let Ok(mut slot) = state.0.lock() {
-        if let Some(shared) = slot.take() {
-            shared.close();
-            shared.update(|s| {
-                s.phase = "idle".into();
-                s.message = "连接已停止".into();
-                s.pin.clear();
-                s.fps = 0;
-            });
-        }
-    }
+    state.stop();
 }
 
 #[tauri::command]
 pub fn status(state: tauri::State<Session>) -> Status {
-    state
-        .0
-        .lock()
-        .ok()
-        .and_then(|slot| {
-            slot.as_ref()
-                .and_then(|s| s.status.lock().ok().map(|v| v.clone()))
-        })
-        .unwrap_or_default()
+    state.snapshot()
 }
 
 #[tauri::command]
@@ -603,7 +633,34 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    fn retry_and_rebind_after_stop() {
+        let session = Session::default();
+        assert_eq!(session.snapshot().phase, "idle");
+        session
+            .start(|| {
+                Ok(Shared::new(Status {
+                    phase: "idle".into(),
+                    message: "failed".into(),
+                    ..Status::default()
+                }))
+            })
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        session
+            .start(|| Ok(begin_host(listener, false, "123456".into())))
+            .unwrap();
+        assert!(session.start(|| panic!("duplicate worker")).is_err());
+        let _silent = TcpStream::connect(addr).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        session.stop();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(session.snapshot().phase, "idle");
+        TcpListener::bind(addr).unwrap();
+    }
+
+    #[test]
     fn refuses_wrong_access_code() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

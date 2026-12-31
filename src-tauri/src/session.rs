@@ -134,7 +134,28 @@ fn send_frame(connection: &Connection, jpeg: &[u8], id: u32) -> Result<(), Strin
     Ok(())
 }
 
-fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_control: bool) {
+struct AccessCode {
+    pin: String,
+    failures: u8,
+}
+
+impl AccessCode {
+    fn generate(previous: &str) -> String {
+        loop {
+            let next = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
+            if next != previous {
+                return next;
+            }
+        }
+    }
+}
+
+fn host_connection(
+    socket: TcpStream,
+    shared: &Arc<Shared>,
+    code: &mut AccessCode,
+    allow_control: bool,
+) {
     let peer = socket
         .peer_addr()
         .map(|a| a.ip().to_string())
@@ -177,7 +198,8 @@ fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_con
         .and_then(|v| v.get("pin"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if supplied != pin {
+    if supplied != code.pin {
+        code.failures += 1;
         let _ = send_json(
             &connection,
             &serde_json::json!({"type":"rejected","reason":"访问码不正确"}),
@@ -189,6 +211,7 @@ fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_con
         connection.close();
         return;
     }
+    code.failures = 0;
     let mut capture = match Capturer::new() {
         Ok(capture) => capture,
         Err(error) => {
@@ -221,6 +244,7 @@ fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_con
     }
     shared.update(|s| {
         s.phase = "connected".into();
+        s.pin.clear();
         s.message = format!("已连接 {peer}");
         s.control = allow_control;
         s.width = width as u32;
@@ -295,7 +319,9 @@ fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_con
         slot.take();
     }
     if !shared.stop.load(Ordering::Acquire) {
+        code.pin = AccessCode::generate(&code.pin);
         shared.update(|s| {
+            s.pin = code.pin.clone();
             s.phase = "listening".into();
             s.message = "控制端已断开，等待新的连接".into();
             s.fps = 0;
@@ -305,6 +331,7 @@ fn host_connection(socket: TcpStream, shared: &Arc<Shared>, pin: &str, allow_con
 }
 
 fn host_loop(listener: TcpListener, shared: Arc<Shared>, pin: String, control: bool) {
+    let mut code = AccessCode { pin, failures: 0 };
     if listener.set_nonblocking(true).is_err() {
         shared.update(|s| {
             s.phase = "idle".into();
@@ -316,7 +343,15 @@ fn host_loop(listener: TcpListener, shared: Arc<Shared>, pin: String, control: b
         match listener.accept() {
             Ok((socket, _)) => {
                 let _ = socket.set_nonblocking(false);
-                host_connection(socket, &shared, &pin, control);
+                host_connection(socket, &shared, &mut code, control);
+                if code.failures >= 5 {
+                    shared.update(|s| {
+                        s.phase = "idle".into();
+                        s.pin.clear();
+                        s.message = "连续五次访问码错误，共享已停止，请重新开启".into();
+                    });
+                    break;
+                }
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(30))
@@ -395,7 +430,7 @@ pub fn start_host(state: tauri::State<Session>, control: bool) -> Result<Status,
     state.start(|| {
         let listener = TcpListener::bind(("0.0.0.0", PORT))
             .map_err(|e| format!("无法监听端口 {PORT}：{e}"))?;
-        let pin = format!("{:06}", rand::thread_rng().gen_range(0..1_000_000));
+        let pin = AccessCode::generate("");
         Ok(begin_host(listener, control, pin))
     })
 }
@@ -652,6 +687,25 @@ mod tests {
     }
 
     #[test]
+    fn five_wrong_codes_stop_sharing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let host = begin_host(listener, false, "123456".into());
+        for _ in 0..5 {
+            client_loop(addr, "000000".into(), Shared::new(Status::default()));
+        }
+        for _ in 0..100 {
+            if host.status.lock().unwrap().phase == "idle" {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(host.status.lock().unwrap().phase, "idle");
+        assert!(host.status.lock().unwrap().pin.is_empty());
+        host.close();
+    }
+
+    #[test]
     fn refuses_wrong_access_code() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -709,6 +763,10 @@ mod tests {
                 println!("read-only FPS {}", client.snapshot().fps);
                 client.stop();
                 wait_for(host, "listening");
+                assert_ne!(host.snapshot().pin, "123456");
+                start_client(client, addr, "123456".into()).unwrap();
+                wait_for(client, "idle");
+                assert!(client.snapshot().message.contains("访问码不正确"));
                 host.stop();
             } else {
                 wait_for(host, "connected");

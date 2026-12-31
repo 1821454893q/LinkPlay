@@ -148,6 +148,7 @@ async function pollStatus() {
       const before = generation
       const next = await invoke<Status>('status')
       if (before !== generation) return void window.setTimeout(pollStatus, 250)
+      if (next.phase === 'connected') pin.value = ''
       status.value = next
       if (next.phase !== 'connected') clearFrame()
     } catch (e) { status.value.message = String(e) }
@@ -211,7 +212,9 @@ onBeforeUnmount(() => { disposed = true; releaseInput(); clearFrame(); document.
 
       </template>
       <template v-else>
-        <p>访问码</p><strong class="code">{{ status.pin }}</strong>
+        <template v-if="status.phase === 'listening'">
+          <p>一次性访问码</p><strong class="code">{{ status.pin }}</strong>
+        </template>
         <p>{{ status.control ? '已授权键鼠' : '仅观看' }} · {{ status.message }}</p>
         <p v-if="status.phase === 'connected'">远端 {{ status.width }} × {{ status.height }} · 当前 {{ status.fps }} FPS</p>
       </template>

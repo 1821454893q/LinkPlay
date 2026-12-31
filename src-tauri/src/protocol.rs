@@ -1,7 +1,9 @@
 use snow::{Builder, TransportState};
+#[cfg(test)]
+use std::net::TcpListener;
 use std::{
     io::{Read, Write},
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,

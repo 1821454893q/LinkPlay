@@ -6,12 +6,12 @@
 
 ```mermaid
 flowchart LR
-  UI[Vue 界面] -->|Tauri 命令与原始 JPEG| S[Rust Session]
+  UI[Vue 界面] -->|Tauri 命令与RGBA| S[Rust Session]
   S -->|BitBlt / DIB| C[主显示器采集]
   C -->|RGB / JPEG| S
   S -->|Noise 加密帧| P[TCP 47991]
   P -->|JPEG 帧| S2[Rust 客户端 Session]
-  S2 --> UI2[Vue 画面]
+  S2 -->|Rust 解码 RGBA| UI2[Canvas 画面]
   UI2 -->|鼠标与键盘事件| S2
   S2 -->|Noise 加密输入| P
   P --> S
@@ -20,7 +20,7 @@ flowchart LR
 
 | 模块 | 入口 | 责任 |
 | --- | --- | --- |
-| 界面 | [App.vue](../web/ui/src/App.vue) | 显示共享状态、访问码、远程 JPEG；采集鼠标、滚轮与键码并轮询状态 |
+| 界面 | [App.vue](../web/ui/src/App.vue) | 显示共享状态、访问码、远程桌面像素；采集鼠标、滚轮与键码并轮询状态 |
 | 会话 | [session.rs](../src-tauri/src/session.rs) | 监听与连接、访问码认证、帧分块、停止清理、权限检查与统计 |
 | 加密通道 | [protocol.rs](../src-tauri/src/protocol.rs) | Noise XX 握手；每条消息 ChaCha20-Poly1305 加密并带完整性校验 |
 | 采集编码 | [capture.rs](../src-tauri/src/capture.rs) | GDI 采集 Windows 主显示器，缩放至最大 1280 宽并编码 JPEG |
@@ -31,7 +31,7 @@ flowchart LR
 
 1. 主机 `start_host(control)` 绑定 `0.0.0.0:47991`，生成六位随机访问码，状态进入 `listening`。
 2. 客户端 `connect(ip, pin)` 在 5 秒内连接目标并完成 Noise XX 握手。之后在加密消息内提交访问码；主机不匹配就拒绝，匹配后返回画面尺寸和键鼠权限。
-3. 主机创建采集器，以约 10 FPS 的目标节奏抓取桌面。JPEG 超过单条 Noise 消息上限时按 60,000 字节分块，客户端重组完整帧后通过 Tauri `Response` 返回原始字节。
+3. 主机创建采集器，以约 10 FPS 的目标节奏抓取桌面。JPEG 超过单条 Noise 消息上限时按 60,000 字节分块，客户端在 video.rs 校验分块、重组并解码 JPEG，通过 Tauri `Response` 只返回最新一帧的宽高和 RGBA 像素。
 4. 客户端仅在画面元素收到事件且主机已授权时发送输入；主机再次检查授权后注入。停止共享或断开销毁连接，输入线程释放所有按住的键和按钮。
 
 ## 当前限制

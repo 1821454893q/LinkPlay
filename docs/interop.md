@@ -10,7 +10,7 @@ LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时�
 | [protocol.rs](../src-tauri/src/protocol.rs) | [moonlight-common-c Connection.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/Connection.c) 区分握手、传输与关闭 | 使用 `Noise_XX_25519_ChaChaPoly_BLAKE2s` 建立会话密钥，随后核对六位访问码；没有实现 GameStream RTSP/控制/视频协议 |
 | [session.rs](../src-tauri/src/session.rs) | [Sunshine nvhttp.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/nvhttp.cpp) 的会话授权与 [Moonlight session.cpp](https://github.com/moonlight-stream/moonlight-qt/blob/c2d0cc27560f5016149ec9d43e74487e29fb7d32/app/streaming/session.cpp) 的连接生命周期 | Rust 线程管理主机监听、客户端连接、分块 JPEG 帧与断开；一次只接受一个控制端，访问码每次开启共享重新生成 |
 | [input.rs](../src-tauri/src/input.rs) | [Sunshine input.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/input.cpp) 与 [common-c InputStream.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/InputStream.c) | 使用 Win32 SendInput 转发绝对鼠标坐标、按钮、滚轮和虚拟键码；主机未授权时丢弃输入，断开时释放已按下的键和按钮 |
-| [App.vue](../web/ui/src/App.vue) | [Moonlight Qt session.cpp](https://github.com/moonlight-stream/moonlight-qt/blob/c2d0cc27560f5016149ec9d43e74487e29fb7d32/app/streaming/session.cpp) 的客户端交互分层 | LinkPlay 自己的 Vue 界面通过 Tauri 命令取 JPEG 原始字节并显示，不打开 Moonlight 窗口 |
+| [App.vue](../web/ui/src/App.vue) | [Moonlight Qt session.cpp](https://github.com/moonlight-stream/moonlight-qt/blob/c2d0cc27560f5016149ec9d43e74487e29fb7d32/app/streaming/session.cpp) 的客户端交互分层 | 对照 [VideoStream.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/VideoStream.c) 的完整帧提交逻辑，[video.rs](../src-tauri/src/video.rs) 限制分块大小和解码尺寸，在 Rust 解码 JPEG，Vue 仅将 RGBA 绘制到 Canvas |
 
 ## 会话回收
 
@@ -18,7 +18,7 @@ LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时�
 
 ## 已验证范围
 
-自动化测试 `protocol::tests::encrypted_bidirectional_channel` 检查加密通道。另有错误访问码、失败重试和中止握手后端口重用测试。标记 `ignored` 的实机测试需要当前 Windows 桌面会话：`captures_primary_desktop_as_jpeg` 检查 GDI 采集与编码，`streams_desktop_over_authenticated_loopback` 在同一台电脑上用真实 TCP 回环连接两个 LinkPlay 端，检查认证、授权状态、JPEG 帧接收和输入消息发送。回环测试不能替代两台物理电脑的防火墙、实际显示和键盘焦点验收。
+自动化测试 `protocol::tests::encrypted_bidirectional_channel` 检查加密通道。另有错误访问码、失败重试和中止握手后端口重用测试。标记 `ignored` 的实机测试需要当前 Windows 桌面会话：`captures_primary_desktop_as_jpeg` 检查 GDI 采集与编码，`streams_desktop_over_authenticated_loopback` 在同一台电脑上用真实 TCP 回环连接两个 LinkPlay 端，检查认证、授权状态、JPEG 帧接收、RGBA 解码及尺寸和输入消息发送。回环测试不能替代两台物理电脑的防火墙、实际显示和键盘焦点验收。
 
 ## 后续参考方向
 

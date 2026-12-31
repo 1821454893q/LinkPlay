@@ -16,7 +16,7 @@ use std::{
 };
 use tauri::ipc::Response;
 
-const FRAME_CHUNK: usize = 60_000;
+use crate::video::{Decoder, CHUNK as FRAME_CHUNK};
 const FRAME_RATE_MS: u64 = 100;
 
 #[derive(Clone, Serialize, Default)]
@@ -495,45 +495,29 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>) {
         s.message = "已连接，正在接收桌面".into();
     });
 
-    let mut current_id = None;
-    let mut current = Vec::new();
-    let mut expected = 0u16;
-    let mut received = 0u16;
+    let mut decoder = Decoder::default();
     let mut frames = 0u32;
     let mut bytes = 0u64;
     let mut report = Instant::now();
     loop {
         match connection.receive() {
-            Ok(packet) if packet.len() >= 9 && packet[0] == 1 => {
-                let id = u32::from_be_bytes(packet[1..5].try_into().unwrap());
-                let index = u16::from_be_bytes(packet[5..7].try_into().unwrap());
-                let total = u16::from_be_bytes(packet[7..9].try_into().unwrap());
-                if total == 0 {
-                    continue;
-                }
-                if current_id != Some(id) {
-                    current_id = Some(id);
-                    current.clear();
-                    expected = total;
-                    received = 0;
-                }
-                if index != received || total != expected {
-                    current.clear();
-                    current_id = None;
-                    continue;
-                }
-                current.extend_from_slice(&packet[9..]);
-                received += 1;
-                if received == total {
-                    bytes += current.len() as u64;
-                    if let Ok(mut frame) = shared.frame.lock() {
-                        *frame = Some(std::mem::take(&mut current));
+            Ok(packet) => {
+                bytes += packet.len() as u64;
+                match decoder.push(&packet) {
+                    Ok(Some(pixels)) => {
+                        *shared.frame.lock().unwrap() = Some(pixels);
+                        frames += 1;
                     }
-                    frames += 1;
-                    current_id = None;
+                    Ok(None) => {}
+                    Err(error) => {
+                        shared.update(|s| {
+                            s.phase = "idle".into();
+                            s.message = error;
+                        });
+                        break;
+                    }
                 }
             }
-            Ok(_) => {}
             Err(error) => {
                 if !shared.stop.load(Ordering::Acquire) {
                     shared.update(|s| {
@@ -588,7 +572,7 @@ pub fn frame(state: tauri::State<Session>) -> Response {
         .ok()
         .and_then(|slot| {
             slot.as_ref()
-                .and_then(|s| s.frame.lock().ok().and_then(|v| v.clone()))
+                .and_then(|s| s.frame.lock().ok().and_then(|mut v| v.take()))
         })
         .unwrap_or_default();
     Response::new(bytes)
@@ -698,7 +682,12 @@ mod tests {
         assert!(status.control);
         assert!(frame_seen, "no frame received");
         let frame = client.frame.lock().unwrap().clone().unwrap();
-        assert!(frame.starts_with(&[0xff, 0xd8]));
+        let w = u32::from_le_bytes(frame[0..4].try_into().unwrap());
+        let h = u32::from_le_bytes(frame[4..8].try_into().unwrap());
+        assert_eq!(w, status.width.min(1280));
+        assert_eq!(h, status.height * w / status.width);
+        assert_eq!(frame.len(), (8 + 4 * w * h) as usize);
+        assert!(frame[8..].chunks_exact(4).all(|p| p[3] == 255));
         let connection = client.connection.lock().unwrap().clone().unwrap();
         let input = serde_json::to_vec(&InputMessage::Wheel { delta: 0 }).unwrap();
         let mut packet = vec![2];

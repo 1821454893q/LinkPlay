@@ -12,8 +12,9 @@ const allowControl = ref(false)
 const ip = ref('')
 const pin = ref('')
 const busy = ref(false)
-const imageUrl = ref('')
-const viewer = ref<HTMLImageElement | null>(null)
+const hasFrame = ref(false)
+let generation = 0
+const viewer = ref<HTMLCanvasElement | null>(null)
 const heldKeys = new Set<number>()
 const heldButtons = new Set<number>()
 let moveX = 0, moveY = 0, moveScheduled = 0
@@ -26,8 +27,12 @@ async function refresh() {
 }
 
 function clearFrame() {
-  if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
-  imageUrl.value = ''
+  generation++
+  hasFrame.value = false
+  heldKeys.clear()
+  heldButtons.clear()
+  cancelAnimationFrame(moveScheduled)
+  moveScheduled = 0
 }
 
 async function stop() {
@@ -41,11 +46,7 @@ async function startHost() {
   if (busy.value) return
   busy.value = true
   try {
-    const next = await invoke<Status>('start_host', {control: allowControl.value})
-    status.value = next
-    if (next.phase !== 'idle' && host.value) {
-      try { await navigator.clipboard.writeText(next.pin) } catch { /* 剪贴板不可用时可手动抄写访问码 */ }
-    }
+    status.value = await invoke<Status>('start_host', {control: allowControl.value})
   } catch (e) { status.value.message = String(e) }
   finally { busy.value = false }
 }
@@ -142,9 +143,11 @@ function onPointerRelease() {
 }
 
 async function pollStatus() {
-  if (!disposed && isTauri()) {
+  if (!disposed && isTauri() && !busy.value && status.value.phase !== 'idle') {
     try {
+      const before = generation
       const next = await invoke<Status>('status')
+      if (before !== generation) return void window.setTimeout(pollStatus, 250)
       status.value = next
       if (next.phase !== 'connected') clearFrame()
     } catch (e) { status.value.message = String(e) }
@@ -155,21 +158,28 @@ async function pollStatus() {
 async function pumpFrames() {
   if (!disposed && isTauri() && !host.value && status.value.phase === 'connected') {
     try {
-      const raw = await invoke<ArrayBuffer | Uint8Array>('frame')
-      if (raw && raw.byteLength) {
-        const bytes = raw instanceof ArrayBuffer ? raw : Uint8Array.from(raw).buffer
-        const next = URL.createObjectURL(new Blob([bytes], {type:'image/jpeg'}))
-        const old = imageUrl.value
-        imageUrl.value = next
-        if (old) URL.revokeObjectURL(old)
-        if (!document.activeElement || document.activeElement === document.body) await nextTick()
+      const before = generation
+      const raw = await invoke<ArrayBuffer>('frame')
+      if (raw.byteLength >= 8 && before === generation && !disposed) {
+        const header = new DataView(raw)
+        const w = header.getUint32(0, true), h = header.getUint32(4, true)
+        if (!w || !h || raw.byteLength !== 8 + w*h*4) throw Error('画面尺寸无效')
+        hasFrame.value = true
+        await nextTick()
+        const canvas = viewer.value
+        if (canvas && before === generation) {
+          if (canvas.width !== w) canvas.width = w
+          if (canvas.height !== h) canvas.height = h
+          const pixels = new ImageData(new Uint8ClampedArray(raw, 8), w, h)
+          canvas.getContext('2d')?.putImageData(pixels, 0, 0)
+        }
       }
     } catch (e) { status.value.message = String(e) }
   }
   if (!disposed) window.setTimeout(pumpFrames, 80)
 }
 
-const phaseNames: Record<string,string> = { idle:'未连接', connecting:'正在建立加密连接…', listening:'正在等待控制端', connected:host.value ? '远程设备已连接' : '已连接远程桌面' }
+const phaseNames: Record<string,string> = { idle:'未连接', connecting:'正在建立加密连接…', listening:'正在等待控制端', connected:'已连接远程桌面' }
 onMounted(async () => {
   await refresh()
   if (isTauri()) {
@@ -192,11 +202,13 @@ onBeforeUnmount(() => { disposed = true; releaseInput(); clearFrame(); document.
       <button :disabled="status.phase !== 'idle' || busy" :class="{active:host}" @click="switchMode(true)">允许被控</button>
     </nav>
     <section v-if="host">
-      <h2>{{ phaseNames[status.phase] || '共享本机' }}</h2>
+      <h2>{{ status.phase === 'connected' ? '远程设备已连接' : phaseNames[status.phase] }}</h2>
+      <p>本机 IPv4　<strong>{{ ips.join('　') || '未检测到局域网地址' }}</strong></p>
+      <p v-if="status.phase === 'idle' && status.message" role="status">{{ status.message }}</p>
       <template v-if="status.phase === 'idle'">
         <p>共享当前主显示器。连接通过 Noise 加密并核对访问码；本版使用 1280 宽 JPEG 画面，适合局域网首轮验证。</p>
         <label><input type="checkbox" v-model="allowControl">允许控制端操作键盘和鼠标</label>
-        <p>本机 IPv4　<strong>{{ ips.join('　') || '未检测到局域网地址' }}</strong></p>
+
       </template>
       <template v-else>
         <p>访问码</p><strong class="code">{{ status.pin }}</strong>
@@ -223,7 +235,7 @@ onBeforeUnmount(() => { disposed = true; releaseInput(); clearFrame(); document.
           <span>{{ status.control ? '键鼠已授权：点击画面取得焦点后操作' : '仅观看模式' }} · {{ status.fps }} FPS</span>
           <button class="stop" @click="stop">断开连接</button>
         </div>
-        <img v-if="imageUrl" ref="viewer" class="viewer" :src="imageUrl" alt="远程电脑桌面" draggable="false" tabindex="0"
+        <canvas v-if="hasFrame" ref="viewer" class="viewer" aria-label="远程电脑桌面" draggable="false" tabindex="0"
           @blur="releaseInput" @mousemove="onMove" @mousedown="onButton($event, true)" @mouseup="onButton($event, false)" @contextmenu.prevent
           @wheel.prevent="onWheel" @keydown="onKey" @keyup="onKey" />
         <p v-else>已连接，等待第一帧桌面画面…</p>
@@ -246,6 +258,6 @@ button,input{padding:11px 15px;border:0;border-radius:9px;background:#223148;col
 section{margin:18px 0;padding:22px;background:#162234;border:1px solid #2d405a;border-radius:16px}
 p,small,footer{color:#a7b9ce;font-size:14px}label{display:block;margin:10px 0}label input{margin-left:10px;width:230px}
 label input[type=checkbox]{width:auto;margin:0 8px 0 0}.code{font-size:38px;letter-spacing:8px;user-select:all;color:#6ae3ca}
-.viewer{display:block;width:100%;margin-top:14px;border-radius:8px;outline:2px solid transparent;background:#080c13;user-select:none;touch-action:none}
+.viewer{display:block;width:100%;height:auto;margin-top:14px;border-radius:8px;outline:2px solid transparent;background:#080c13;user-select:none;touch-action:none}
 .viewer:focus{outline-color:#6ae3ca}
 </style>

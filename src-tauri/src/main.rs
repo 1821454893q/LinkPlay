@@ -4,6 +4,7 @@ mod capture;
 mod input;
 mod protocol;
 mod session;
+mod video;
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
 

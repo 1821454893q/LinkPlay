@@ -15,6 +15,8 @@
 | 原生逻辑 | [Cargo.toml](../src-tauri/Cargo.toml) | Tauri 2 + Rust，通过 windows-sys 调用 Win32 |
 | 构建 | [package.json](../package.json) · [build.rs](../src-tauri/build.rs) | Vite 构建前端，Cargo 编译 Rust。GNU 构建仅在资源编译步骤引入本机 MinGW 目录 |
 
+[engine.rs](../src-tauri/src/engine.rs) 用 Windows Job Object 管理便携引擎。Sunshine 2026.914.233613 使用 -0 从标准输入接收 PIN，-1 仅保留本轮配对，配置只提供 Desktop。Moonlight Qt 6.2.0 使用 pair 和 stream 命令。连接状态依赖该版本英文输出，升级时须复测。停止会终止进程，尚未实现逐次连接确认、动态撤权和选屏。
+
 ## 目标架构（尚未实现）
 
 Vue 通过 Tauri 命令发起操作，通过事件接收状态、错误和低频统计。Rust 管理会话和媒体资源。原始视频帧留在原生层，避免逐帧转换为 Base64 或 JSON。
@@ -36,8 +38,8 @@ flowchart TD
 | display / capture | 枚举输出，优先验证 DXGI Desktop Duplication，WGC 作为备选 | M1 对照多屏和设备切换结果 |
 | render | D3D11 原生预览，维护纹理生命周期 | M1 验证窗口缩放和资源回收 |
 | codec | 先验证 H.264，按设备选择 NVENC、AMF 或 Intel 硬件编码。再评估 HEVC、AV1 | M2 根据可用性、画质和耗时选型 |
-| transport | 优先兼容 Sunshine / Moonlight 的 GameStream 协议，见[源码与集成方案](interop.md) | 首版先测手机 Moonlight，网页传输另行评估 |
-| session / input | 会话身份、授权、坐标映射和断线清理 | 首版验证手机只读与控制，M3、M4 扩展至 Windows 控制端 |
+| transport | 优先兼容 Sunshine / Moonlight 的 GameStream 协议，见[源码与集成方案](interop.md) | 首版先测 Windows 双机，网页传输另行评估 |
+| session / input | 会话身份、授权、坐标映射和断线清理 | 首版验证 Windows 只读与控制，后续验证手机 |
 | audio / storage | WASAPI 系统音频、Opus 编码，按需引入 SQLite 保存偏好 | 需要音频或持久化时再引入 |
 
 ### 运行约束

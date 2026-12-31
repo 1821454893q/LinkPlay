@@ -19,4 +19,4 @@
 
 ## 上游实现参考
 
-开发采集、编解码、配对、传输、输入或会话功能前，先读 [互通方案](docs/interop.md)，查阅对应版本的 Sunshine 主机端、Moonlight Qt 控制端及 moonlight-common-c 源码。由开发者负责追踪调用链、评估复用和许可、实现与验证，记录参考位置、差异和实测结果。保持 Windows 单次安装双角色目标，首版以现有手机 Moonlight 连接并控制 LinkPlay 为验收条件。未实测的兼容性明确标为待验证。
+开发采集、编解码、配对、传输、输入或会话功能前，先读 [互通方案](docs/interop.md)，查阅对应版本的 Sunshine 主机端、Moonlight Qt 控制端及 moonlight-common-c 源码。由开发者负责追踪调用链、评估复用和许可、实现与验证，记录参考位置、差异和实测结果。保持 Windows 单次安装双角色目标，首版优先验证两台 Windows 电脑互连和交换角色，手机 Moonlight 互通后置。未实测的兼容性明确标为待验证。

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
 
 #[tauri::command]
@@ -10,6 +11,7 @@ fn display_count() -> i32 {
 
 fn main() {
     tauri::Builder::default()
+        .manage(engine::Session::default())
         .setup(|app| {
             let window =
                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
@@ -19,7 +21,14 @@ fn main() {
             window.build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![display_count])
+        .invoke_handler(tauri::generate_handler![
+            display_count,
+            engine::start,
+            engine::stop,
+            engine::status,
+            engine::submit_pin,
+            engine::addresses
+        ])
         .run(tauri::generate_context!())
         .expect("LinkPlay could not start");
 }

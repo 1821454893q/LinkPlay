@@ -2,8 +2,16 @@
 
 [Sunshine 与 Moonlight 互通方案](docs/interop.md) · [项目说明与路线图](docs/README.md) · [技术架构](docs/architecture.md) · [M1 本机双屏预览与验收](docs/capture.md)
 
-Vue 3 + TypeScript + Vite 提供界面，Tauri 2 + Rust 通过 windows-sys 读取 Windows 活动显示器数量。当前版本仅用于本机开发验证，未实现远程连接、屏幕传输或输入控制。
+## Windows 双机便携测试版
 
+两台 x64 Windows 电脑分别解压原始 ZIP 到可写目录，启动 linkplay.exe。保留 engines 和 WebView2Loader.dll，使用系统 WebView2 运行时。只在可信局域网测试，程序不自动修改防火墙。
+
+1. 被控端选择“允许被控”。需要操作时勾选键鼠权限，再开启共享，等到显示等待连接。
+2. 控制端填写对方同网段的 IPv4，点击“配对设备”。Moonlight 窗口显示四位 PIN，在被控端输入确认。
+3. 控制端关闭配对成功提示，点击“连接桌面”。默认共享 Sunshine 选定的桌面。结束时被控端点击“停止共享”。
+4. 同一次共享内已配对设备可重连。更改权限需停止共享并重新配对。每次主动配对会清空内置客户端的主机列表。请勿复制已运行的目录给其他设备，其中包含本机身份凭据。
+
+开发时先运行 .\prepare.ps1 下载并校验两个便携组件。执行 .\linkplay.cmd build 后运行 .\prepare.ps1 -Package，从干净的上游压缩包生成个人测试 ZIP。使用 [Sunshine](https://github.com/SunshineStream/Sunshine/releases/tag/v2026.914.233613) 与 [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt/releases/tag/v6.2.0)。公开分发前需另行核对许可和对应源码交付。
 ## 本机启动
 
 在 E:\rust\projects\LinkPlay 下运行下列命令。

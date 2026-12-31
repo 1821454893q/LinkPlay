@@ -32,8 +32,14 @@ LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时�
 
 0.3.0 的 H.264 本机测试窗口预热后 11 次采样均为 58–59 FPS。以下为改用 H.264 前的显示链路对照。参考 Moonlight Qt 的 SDL_CODE_FRAME_READY，使用 requestAnimationFrame 调度，每次只发出一次取帧请求。在同一台 Windows 开发机上，临时只读回环窗口显示动态内容，二进制 IPC 传 RGBA 实测绘制 19–21 FPS。改用 WebView2 共享缓冲区后，预热后 11 个采样窗口绘制 42–59 FPS。此数值统计 Canvas 提交，不代表物理显示器呈现率或广域网体验。
 
+## 硬件 H.264
+
+对照 Sunshine [nvenc_base.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/nvenc/nvenc_base.cpp) 的低延迟模式、码率和 IDR 处理。LinkPlay [hardware.rs](../src-tauri/src/hardware.rs) 通过 Windows Media Foundation 选择支持 NV12 → H.264 的异步硬件 MFT，使用系统内存提交 NV12，校验首个 Annex B 关键帧。未实现 GPU 纹理直通。初始化、事件超时或编码错误会切回 OpenH264。被控端显示实际编码路径。
+
+本机 GT 1030 的 hardware_probe 枚举到 0 个兼容硬件 MFT，验证了软件回退。硬件输出、耗时与不同驱动兼容性待验证。
+
 ## 后续参考方向
 
-- 低延迟阶段优先对照 Sunshine 的显存纹理直通硬件 H.264 编码，替换软件 H.264。
+- 低延迟阶段优先对照 Sunshine 的显存纹理直通硬件 H.264 编码，减少 CPU 回读。
 - 音视频同步、拥塞控制、丢包恢复和多显示器坐标映射需要分别验证。未完成前不把手机兼容或生产级远程桌面列为已实现。
 - 安全加固需要带外认证主机身份或 PAKE。当前随机访问码能够阻止普通误连，但不能抵抗能主动中间人篡改握手的攻击者。

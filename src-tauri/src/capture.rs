@@ -138,6 +138,9 @@ impl Capturer {
         }
     }
 
+    pub fn hardware(&self) -> bool {
+        self.encoder.hardware()
+    }
     pub fn encode(&mut self) -> Result<Vec<u8>, String> {
         self.encoder.encode(&self.scaled.pixels)
     }

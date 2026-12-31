@@ -27,6 +27,7 @@ pub struct Status {
     pub control: bool,
     pub width: u32,
     pub height: u32,
+    pub hardware: bool,
     pub fps: u32,
     pub bytes: u64,
 }
@@ -315,6 +316,7 @@ fn host_connection(
             }
             let fps = (frames as f64 / last_report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
+                s.hardware = capture.hardware();
                 s.fps = fps;
                 s.bytes = (bytes as f64 / last_report.elapsed().as_secs_f64()) as u64;
             });
@@ -337,6 +339,7 @@ fn host_connection(
             s.pin = code.pin.clone();
             s.phase = "listening".into();
             s.message = "控制端已断开，等待新的连接".into();
+            s.hardware = false;
             s.fps = 0;
             s.bytes = 0;
         });

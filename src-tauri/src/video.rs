@@ -10,6 +10,7 @@ use std::time::Instant;
 pub const CODEC: &str = "h264-annexb-v1";
 
 pub struct Encoder {
+    hardware: Option<crate::hardware::Hardware>,
     codec: openh264::encoder::Encoder,
     yuv: YUVBuffer,
     start: Instant,
@@ -34,14 +35,24 @@ impl Encoder {
             .map_err(|e| format!("无法创建 H.264 编码器：{e}"))?;
         Ok(Self {
             codec,
+            hardware: crate::hardware::Hardware::new(w, h, mbps.clamp(1, 20) * 1_000_000).ok(),
             yuv: YUVBuffer::new(w, h),
             start: Instant::now(),
         })
     }
 
+    pub fn hardware(&self) -> bool {
+        self.hardware.is_some()
+    }
     pub fn encode(&mut self, bgra: &[u8]) -> Result<Vec<u8>, String> {
         self.yuv
             .read_bgra8(BgraSliceU8::new(bgra, self.yuv.dimensions()));
+        if let Some(gpu) = &mut self.hardware {
+            match gpu.encode(&self.yuv, (self.start.elapsed().as_nanos() / 100) as i64) {
+                Ok(unit) => return Ok(unit),
+                Err(_) => self.hardware = None, // Fresh software encoder starts with an IDR.
+            }
+        }
         let pts = Timestamp::from_millis(self.start.elapsed().as_millis() as u64);
         self.codec
             .encode_at(&self.yuv, pts)

@@ -3,6 +3,7 @@
 mod capture;
 mod display;
 mod duplication;
+mod hardware;
 mod input;
 mod protocol;
 mod session;

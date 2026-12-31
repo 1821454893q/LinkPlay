@@ -1,17 +1,20 @@
 # LinkPlay
 
-[Sunshine 与 Moonlight 互通方案](docs/interop.md) · [项目说明与路线图](docs/README.md) · [技术架构](docs/architecture.md) · [M1 本机双屏预览与验收](docs/capture.md)
+[上游源码参考与实现边界](docs/interop.md) · [项目说明与路线图](docs/README.md) · [技术架构](docs/architecture.md) · [M1 本机双屏预览与验收](docs/capture.md)
 
-## Windows 双机便携测试版
+## Windows 双机原生测试版
 
-两台 x64 Windows 电脑分别解压原始 ZIP 到可写目录，启动 linkplay.exe。保留 engines 和 WebView2Loader.dll，使用系统 WebView2 运行时。只在可信局域网测试，程序不自动修改防火墙。
 
-1. 被控端选择“允许被控”。需要操作时勾选键鼠权限，再开启共享，等到显示等待连接。
-2. 控制端填写对方同网段的 IPv4，点击“配对设备”。Moonlight 窗口显示四位 PIN，在被控端输入确认。
-3. 控制端关闭配对成功提示，点击“连接桌面”。默认共享 Sunshine 选定的桌面。结束时被控端点击“停止共享”。
-4. 同一次共享内已配对设备可重连。更改权限需停止共享并重新配对。每次主动配对会清空内置客户端的主机列表。请勿复制已运行的目录给其他设备，其中包含本机身份凭据。
+两台 x64 Windows 电脑使用同一个 LinkPlay，不安装、不打包、不调用 Sunshine 或 Moonlight 可执行文件。运行 `linkplay.exe` 时保留同目录 `WebView2Loader.dll`，WebView2 使用系统运行时。程序监听 TCP `47991`，首次使用时 Windows 防火墙可能询问局域网访问权限。
 
-开发时先运行 .\prepare.ps1 下载并校验两个便携组件。执行 .\linkplay.cmd build 后运行 .\prepare.ps1 -Package，从干净的上游压缩包生成个人测试 ZIP。使用 [Sunshine](https://github.com/SunshineStream/Sunshine/releases/tag/v2026.914.233613) 与 [Moonlight Qt](https://github.com/moonlight-stream/moonlight-qt/releases/tag/v6.2.0)。公开分发前需另行核对许可和对应源码交付。
+1. 被控电脑选择“允许被控”。需要远端键鼠时勾选授权，再点击“开启共享”，界面会显示本机 IPv4 和随机六位访问码。
+2. 控制电脑选择“控制其他设备”，输入同一网段的 IPv4 和六位访问码，点击“连接桌面”。
+3. 已授权时点击远程画面取得键盘焦点后移动鼠标、点击或输入。画面暂时采用 JPEG 流，不是 Sunshine / Moonlight 的 GameStream 协议，因此手机 Moonlight 目前不能连接。
+4. 任一端停止或断开时释放已按下的键盘键和鼠标按钮；被控端停止共享后旧访问码失效。
+
+当前原生实现只采集 Windows 主显示器，缩放到最大 1280 宽、JPEG 质量 58、目标约 10 FPS，实测编码约 6 FPS。这是双机连接的可用性基线，尚未达到 Sunshine 的 GPU 采编和低延迟水平。UDP、H.264、硬件编码、多屏选择、音频、穿透和公网部署尚未实现。现有局域网仅用于可信网络验证；Noise 通道加密画面与输入，但访问码前握手不提供主机身份认证，不应暴露到公网。
+
+运行 `.\linkplay.cmd package` 一次完成构建和 ZIP 打包。分步操作可先执行 `.\linkplay.cmd build`，再执行 `.\package.ps1 -Package`，只打包 LinkPlay、WebView2Loader 和说明，不携带任何第三方串流程序。Sunshine、Moonlight Qt 与 moonlight-common-c 仅作为实现逻辑参考，见[互通与参考边界](docs/interop.md)。
 ## 本机启动
 
 在 E:\rust\projects\LinkPlay 下运行下列命令。
@@ -21,7 +24,7 @@
 | `.\linkplay.cmd editor` | 打开安装了 Rust、Vue、Tauri 扩展的独立 VS Code 窗口 |
 | `.\linkplay.cmd run` | 构建并启动内嵌前端的调试版，不依赖 Vite 服务 |
 | `.\linkplay.cmd dev` | 启动桌面开发模式，自动启动 Vite，按 Ctrl+C 退出 |
-| `.\linkplay.cmd test` | 运行 Rust 显示器检测测试 |
+| `.\linkplay.cmd test` | 运行 Rust 单元测试 |
 | `.\linkplay.cmd build` | 构建带内嵌前端的调试版程序，不制作安装包 |
 | `npm.cmd run dev` | 单独预览前端，端口 1420，不能与桌面开发模式同时运行 |
 

@@ -1,50 +1,43 @@
 # LinkPlay 技术架构
 
-[项目说明](README.md) · [本地预览任务](capture.md)
+[项目说明](README.md) · [上游参考与边界](interop.md)
 
-## 已实现的调用链
-
-[App.vue](../web/ui/src/App.vue) 在挂载或点击“重新检测”时执行 `refresh()`。浏览器模式直接显示提示。桌面模式执行 `invoke<number>('display_count')`，由 [main.rs](../src-tauri/src/main.rs) 注册的同名命令调用 `GetSystemMetrics(SM_CMONITORS)`，返回活动显示器数量。调用抛错时界面显示“检测失败”。
-
-这个数字不包含显示器名称、坐标和分辨率，不能用于确定要共享的屏幕。单元测试只检查数量大于零，不能证明 Vue 已渲染或画面采集成功。
-
-| 边界 | 工程入口 | 责任 |
-| --- | --- | --- |
-| 界面 | [web/ui/src/main.ts](../web/ui/src/main.ts) | Vue 3 + TypeScript，负责界面状态与用户操作 |
-| 桌面窗口 | [tauri.conf.json](../src-tauri/tauri.conf.json) | 提供窗口参数，Rust 在 setup 中创建窗口。调试版数据写到可执行文件旁的 webview-data |
-| 原生逻辑 | [Cargo.toml](../src-tauri/Cargo.toml) | Tauri 2 + Rust，通过 windows-sys 调用 Win32 |
-| 构建 | [package.json](../package.json) · [build.rs](../src-tauri/build.rs) | Vite 构建前端，Cargo 编译 Rust。GNU 构建仅在资源编译步骤引入本机 MinGW 目录 |
-
-[engine.rs](../src-tauri/src/engine.rs) 用 Windows Job Object 管理便携引擎。Sunshine 2026.914.233613 使用 -0 从标准输入接收 PIN，-1 仅保留本轮配对，配置只提供 Desktop。Moonlight Qt 6.2.0 使用 pair 和 stream 命令。连接状态依赖该版本英文输出，升级时须复测。停止会终止进程，尚未实现逐次连接确认、动态撤权和选屏。
-
-## 目标架构（尚未实现）
-
-Vue 通过 Tauri 命令发起操作，通过事件接收状态、错误和低频统计。Rust 管理会话和媒体资源。原始视频帧留在原生层，避免逐帧转换为 Base64 或 JSON。
+## 已实现的原生连接链路
 
 ```mermaid
-flowchart TD
-  UI[Vue 操作界面] -->|命令| S[Rust 会话管理]
-  S -->|状态与统计| UI
-  S -->|授权后启动| C[指定屏幕采集]
-  C --> P[本地预览]
-  C --> E[视频编码]
-  E --> T[加密媒体传输]
-  T --> D[对端解码与呈现]
-  S -->|单独授权| I[输入与音频管理]
+flowchart LR
+  UI[Vue 界面] -->|Tauri 命令与原始 JPEG| S[Rust Session]
+  S -->|BitBlt / DIB| C[主显示器采集]
+  C -->|RGB / JPEG| S
+  S -->|Noise 加密帧| P[TCP 47991]
+  P -->|JPEG 帧| S2[Rust 客户端 Session]
+  S2 --> UI2[Vue 画面]
+  UI2 -->|鼠标与键盘事件| S2
+  S2 -->|Noise 加密输入| P
+  P --> S
+  S -->|授权时 SendInput| I[Windows 桌面输入]
 ```
 
-| 拟建模块 | 职责与方案 | 何时决定 |
+| 模块 | 入口 | 责任 |
 | --- | --- | --- |
-| display / capture | 枚举输出，优先验证 DXGI Desktop Duplication，WGC 作为备选 | M1 对照多屏和设备切换结果 |
-| render | D3D11 原生预览，维护纹理生命周期 | M1 验证窗口缩放和资源回收 |
-| codec | 先验证 H.264，按设备选择 NVENC、AMF 或 Intel 硬件编码。再评估 HEVC、AV1 | M2 根据可用性、画质和耗时选型 |
-| transport | 优先兼容 Sunshine / Moonlight 的 GameStream 协议，见[源码与集成方案](interop.md) | 首版先测 Windows 双机，网页传输另行评估 |
-| session / input | 会话身份、授权、坐标映射和断线清理 | 首版验证 Windows 只读与控制，后续验证手机 |
-| audio / storage | WASAPI 系统音频、Opus 编码，按需引入 SQLite 保存偏好 | 需要音频或持久化时再引入 |
+| 界面 | [App.vue](../web/ui/src/App.vue) | 显示共享状态、访问码、远程 JPEG；采集鼠标、滚轮与键码并轮询状态 |
+| 会话 | [session.rs](../src-tauri/src/session.rs) | 监听与连接、访问码认证、帧分块、停止清理、权限检查与统计 |
+| 加密通道 | [protocol.rs](../src-tauri/src/protocol.rs) | Noise XX 握手；每条消息 ChaCha20-Poly1305 加密并带完整性校验 |
+| 采集编码 | [capture.rs](../src-tauri/src/capture.rs) | GDI 采集 Windows 主显示器，缩放至最大 1280 宽并编码 JPEG |
+| 输入 | [input.rs](../src-tauri/src/input.rs) | 主屏坐标映射到虚拟桌面，SendInput 注入鼠标、滚轮、键盘，断线释放按键 |
+| 应用入口 | [main.rs](../src-tauri/src/main.rs) | Tauri 初始化及命令注册；不启动外部串流进程 |
 
-### 运行约束
+## 一次连接
 
-- 本机预览与对外共享分开。预览不开放网络监听。只有会话被接受且共享范围已确认，才向对端发送画面。
-- 采集与显示独立运行。预览处理不过来时只保留最新可用帧，记录覆盖次数。编码后的参考帧有依赖关系，不能照搬该策略。
-- Rust 管理授权，实际执行输入的引擎必须逐次核对会话和权限。停止、断线、锁屏或权限撤销时拒绝后续输入，清理未释放的按键和鼠标按钮。
-- 默认日志只保留阶段、错误码和汇总指标，不记录屏幕内容、按键、配对凭据或会话密钥。
+1. 主机 `start_host(control)` 绑定 `0.0.0.0:47991`，生成六位随机访问码，状态进入 `listening`。
+2. 客户端 `connect(ip, pin)` 在 5 秒内连接目标并完成 Noise XX 握手。之后在加密消息内提交访问码；主机不匹配就拒绝，匹配后返回画面尺寸和键鼠权限。
+3. 主机创建采集器，以约 10 FPS 的目标节奏抓取桌面。JPEG 超过单条 Noise 消息上限时按 60,000 字节分块，客户端重组完整帧后通过 Tauri `Response` 返回原始字节。
+4. 客户端仅在画面元素收到事件且主机已授权时发送输入；主机再次检查授权后注入。停止共享或断开销毁连接，输入线程释放所有按住的键和按钮。
+
+## 当前限制
+
+- 仅采集主显示器，软件 GDI + JPEG，本机实测编码每帧约 0.17 秒，画面约 6 FPS；不适合高动态内容或精细远程操作。
+- 访问码经加密通道传送，阻止没有访问码的连接。Noise XX 本身不认证主机身份，主动中间人仍可伪装；目前只适合可信局域网验证。
+- 一次仅一个控制端。没有持久绑定、会话恢复、剪贴板、文件、音频、多屏选择、DXGI 捕获、D3D11 渲染或硬件 H.264。
+- 输入依赖 Windows 交互桌面和目标窗口权限。管理员窗口、安全桌面和锁屏下 SendInput 可能无效。
+- 尚无安装包、自动更新或防火墙自动配置；`package.ps1` 生成便携 ZIP。

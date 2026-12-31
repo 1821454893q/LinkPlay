@@ -20,6 +20,11 @@ if "%~1"=="run" (
   "src-tauri\target\debug\linkplay.exe"
   exit /b
 )
+if "%~1"=="package" (
+  call npm.cmd run tauri build -- --debug --no-bundle || exit /b 1
+  powershell.exe -NoProfile -File "%~dp0package.ps1" -Package || exit /b 1
+  exit /b 0
+)
 if "%~1"=="build" (
   call npm.cmd run tauri build -- --debug --no-bundle
   exit /b

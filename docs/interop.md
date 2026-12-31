@@ -1,33 +1,23 @@
-# Sunshine 与 Moonlight 互通方案
+# 上游源码参考与实现边界
 
-[路线图](README.md) · [技术架构](architecture.md)
+[操作说明](../README.md) · [技术架构](architecture.md)
 
-目标是 Windows 上一次安装 LinkPlay，就能在同一界面切换“允许被控”和“控制其他设备”。首版先打通 Windows 双向角色，手机 Moonlight 后续验证。用户无需另外安装、启动或配置两套桌面软件。
+LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时不依赖 Sunshine、Moonlight 或 moonlight-common-c 的可执行文件、库或服务。上游只用于理解成熟串流程序的模块划分、资源生命周期和边界处理。当前协议是 LinkPlay 自有 TCP + Noise 通道，与 GameStream 不兼容。
 
-## 源码入口
+| LinkPlay 模块 | 参考的上游逻辑 | 当前实现与差异 |
+| --- | --- | --- |
+| [capture.rs](../src-tauri/src/capture.rs) | [Sunshine display_vram.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/platform/windows/display_vram.cpp) 跟踪显存纹理与采集资源释放 | 使用 Win32 GDI BitBlt 采集主显示器，再转 RGB 与软件 JPEG；尚未使用 DXGI、D3D11 或 GPU 编码 |
+| [protocol.rs](../src-tauri/src/protocol.rs) | [moonlight-common-c Connection.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/Connection.c) 区分握手、传输与关闭 | 使用 `Noise_XX_25519_ChaChaPoly_BLAKE2s` 建立会话密钥，随后核对六位访问码；没有实现 GameStream RTSP/控制/视频协议 |
+| [session.rs](../src-tauri/src/session.rs) | [Sunshine nvhttp.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/nvhttp.cpp) 的会话授权与 [Moonlight session.cpp](https://github.com/moonlight-stream/moonlight-qt/blob/c2d0cc27560f5016149ec9d43e74487e29fb7d32/app/streaming/session.cpp) 的连接生命周期 | Rust 线程管理主机监听、客户端连接、分块 JPEG 帧与断开；一次只接受一个控制端，访问码每次开启共享重新生成 |
+| [input.rs](../src-tauri/src/input.rs) | [Sunshine input.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/input.cpp) 与 [common-c InputStream.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/InputStream.c) | 使用 Win32 SendInput 转发绝对鼠标坐标、按钮、滚轮和虚拟键码；主机未授权时丢弃输入，断开时释放已按下的键和按钮 |
+| [App.vue](../web/ui/src/App.vue) | [Moonlight Qt session.cpp](https://github.com/moonlight-stream/moonlight-qt/blob/c2d0cc27560f5016149ec9d43e74487e29fb7d32/app/streaming/session.cpp) 的客户端交互分层 | LinkPlay 自己的 Vue 界面通过 Tauri 命令取 JPEG 原始字节并显示，不打开 Moonlight 窗口 |
 
-以下链接固定到本次核对的版本。进入具体模块开发时再追踪对应函数、错误分支和资源释放路径。
+## 已验证范围
 
-| 功能 | 参考源码与要点 |
-| --- | --- |
-| 主机识别和配对 | [Sunshine nvhttp.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/nvhttp.cpp) 对照 [Moonlight nvpairingmanager.cpp](https://github.com/moonlight-stream/moonlight-qt/blob/c2d0cc27560f5016149ec9d43e74487e29fb7d32/app/backend/nvpairingmanager.cpp)，检查主机身份、PIN 配对、证书保存和取消配对 |
-| 桌面会话 | [Moonlight nvhttp.cpp](https://github.com/moonlight-stream/moonlight-qt/blob/c2d0cc27560f5016149ec9d43e74487e29fb7d32/app/backend/nvhttp.cpp) 对照主机的 /serverinfo、/pair、/applist、/launch、/resume、/cancel。首版只提供 Desktop，禁用任意命令启动 |
-| Windows 采集和编码 | [Sunshine display_vram.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/platform/windows/display_vram.cpp) 与 [video.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/video.cpp)，跟踪所选输出、显存纹理、编码器选择和关键帧请求 |
-| 协商和传输 | [Sunshine rtsp.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/rtsp.cpp) 与 [stream.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/stream.cpp)，对照 [common-c Connection.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/Connection.c) 的 RTSP 握手、媒体通道启动和失败清理 |
-| 客户端呈现 | [Moonlight Qt session.cpp](https://github.com/moonlight-stream/moonlight-qt/blob/c2d0cc27560f5016149ec9d43e74487e29fb7d32/app/streaming/session.cpp) 调用 LiStartConnection，沿 [VideoStream.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/VideoStream.c) 追踪接收、重组和解码回调。手机端行为以实机为准 |
-| 反向输入 | [InputStream.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/InputStream.c) 对照 [Sunshine input.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/input.cpp)，验证鼠标坐标、按键状态和断线释放 |
+自动化测试 `protocol::tests::encrypted_bidirectional_channel` 检查加密通道。标记 `ignored` 的实机测试需要当前 Windows 桌面会话：`captures_primary_desktop_as_jpeg` 检查 GDI 采集与编码，`refuses_wrong_access_code` 检查错误访问码，`streams_desktop_over_authenticated_loopback` 在同一台电脑上用真实 TCP 回环连接两个 LinkPlay 端，检查认证、授权状态、JPEG 帧接收和输入消息发送。回环测试不能替代两台物理电脑的防火墙、实际显示和键盘焦点验收。
 
-## 后续改进
+## 后续参考方向
 
-1. 优先做 Sunshine 随附独立进程的可行性验证。由 Rust 管理启动、独立配置、状态和退出，Vue 提供唯一操作入口。先核实上游许可、再分发要求、依赖和运行权限，再决定打包方式。避免先重写整套协议。
-2. Windows 双机验证后，在局域网跑通手机手动添加 IP、配对、列出 Desktop。再验证选屏、H.264 串流和输入。并行保留 M1 本地预览作为选屏验证，串流时由主机引擎采集，避免重复抓屏。
-3. 验证能否在发送首帧前逐次确认、独立拦截输入并立即停止。若独立进程无法满足，评估修改主机引擎，在实际发送和输入执行处检查权限。仅切换 Vue 状态不能作为权限控制。
-4. Windows 控制端优先评估通过原生接口复用 moonlight-common-c，由 LinkPlay 实现配对界面、解码显示和输入转发。分别记录上游版本和许可证，验证回调生命周期后再集成。
-
-## 后续手机验收（尚未执行）
-
-- 在未另装 Sunshine 和 Moonlight Qt 的 Windows 电脑安装 LinkPlay。默认不监听，开启共享后手机 Moonlight 可手动添加局域网 IP。错误 PIN 或拒绝配对不能建立信任。
-- 正确配对后选择 Desktop。电脑拒绝本次连接时无画面，接受后只显示指定屏幕。分别验证主屏和副屏，拔线不切换到其他屏幕。
-- 只读时触控无效。电脑授权后用手机移动指针、点击、拖动、键盘输入。撤销后仍能观看，无法继续操作。
-- 按住按键时断网，确认按键释放。测试重新连接、电脑主动停止、解除配对和退出，检查无残留共享，解除配对后须重新配对。
-- 记录手机系统、Moonlight 版本、显卡、分辨率、帧率、网络和各项结果。先测局域网，再测虚拟局域网。桌面客户端测试不能替代手机实测。
+- 低延迟阶段优先对照 Sunshine 的 DXGI Desktop Duplication / D3D11 路径与硬件 H.264 编码，替换软件 JPEG。
+- 音视频同步、拥塞控制、丢包恢复和多显示器坐标映射需要分别验证。未完成前不把手机兼容或生产级远程桌面列为已实现。
+- 安全加固需要带外认证主机身份或 PAKE。当前随机访问码能够阻止普通误连，但不能抵抗能主动中间人篡改握手的攻击者。

@@ -6,7 +6,7 @@ Vue 3 + TypeScript + Vite 提供界面，Tauri 2 + Rust 通过 windows-sys 读�
 
 ## 本机启动
 
-在 E:\c++\LinkPlay 下运行下列命令。
+在 E:\rust\projects\LinkPlay 下运行下列命令。
 
 | 命令 | 用途 |
 |---|---|
@@ -21,9 +21,9 @@ VS Code 里按 F5 构建并运行内嵌前端的调试版（.\linkplay.cmd run�
 
 ## 开发环境
 
-共享 Rust 环境位于 E:\c++\Rust，包含 cargo、rustup 和 bin。双击其中的 enable-rust.cmd 可注册到当前用户，完成后重启终端和 VS Code。项目 build 目录保留 extensions 和 vscode-data。该目录未纳入版本管理，清理构建结果时请保留。只清除 Rust 编译产物可在项目终端运行 `cargo clean --manifest-path src-tauri/Cargo.toml`。
+共享 Rust 环境位于 E:\rust\toolchain，包含 cargo、rustup 和 bin。双击其中的 enable-rust.cmd 可注册到当前用户，完成后重启终端和 VS Code。项目 build 目录保留 extensions 和 vscode-data。该目录未纳入版本管理，清理构建结果时请保留。只清除 Rust 编译产物可在项目终端运行 `cargo clean --manifest-path src-tauri/Cargo.toml`。
 
-Rust 使用 stable-x86_64-pc-windows-gnu。E:\c++\Rust\bin 中的 as.exe 和 dlltool.exe 来自本机 E:\c++\mingw64\bin。仅资源编译时通过 LINKPLAY_RESOURCE_BIN 引入完整的 MinGW 目录。避免把该目录提前加到全局 PATH，以免替换 Rust 自带的链接器。
+Rust 使用 stable-x86_64-pc-windows-gnu。E:\rust\toolchain\bin 中的 as.exe 和 dlltool.exe 来自本机 E:\c++\mingw64\bin。仅资源编译时通过 LINKPLAY_RESOURCE_BIN 引入完整的 MinGW 目录。避免把该目录提前加到全局 PATH，以免替换 Rust 自带的链接器。
 
 迁移到其他机器时可安装 Rust MSVC、Visual Studio Build Tools 和 Windows SDK，执行 `npm.cmd ci` 和 `npm.cmd run tauri dev`。本机专用脚本和 VS Code 路径需按新机器调整。
 

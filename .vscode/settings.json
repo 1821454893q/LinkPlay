@@ -3,15 +3,15 @@
     "src-tauri/Cargo.toml"
   ],
   "rust-analyzer.server.extraEnv": {
-    "CARGO_HOME": "E:\\c++\\Rust\\cargo",
-    "RUSTUP_HOME": "E:\\c++\\Rust\\rustup",
-    "PATH": "E:\\c++\\Rust\\cargo\\bin;E:\\c++\\Rust\\bin;${env:PATH}",
+    "CARGO_HOME": "${workspaceFolder}\\..\\..\\toolchain\\cargo",
+    "RUSTUP_HOME": "${workspaceFolder}\\..\\..\\toolchain\\rustup",
+    "PATH": "${workspaceFolder}\\..\\..\\toolchain\\cargo\\bin;${workspaceFolder}\\..\\..\\toolchain\\bin;${env:PATH}",
     "LINKPLAY_RESOURCE_BIN": "E:\\c++\\mingw64\\bin"
   },
   "terminal.integrated.env.windows": {
-    "CARGO_HOME": "E:\\c++\\Rust\\cargo",
-    "RUSTUP_HOME": "E:\\c++\\Rust\\rustup",
-    "PATH": "E:\\c++\\Rust\\cargo\\bin;E:\\c++\\Rust\\bin;${env:PATH}",
+    "CARGO_HOME": "${workspaceFolder}\\..\\..\\toolchain\\cargo",
+    "RUSTUP_HOME": "${workspaceFolder}\\..\\..\\toolchain\\rustup",
+    "PATH": "${workspaceFolder}\\..\\..\\toolchain\\cargo\\bin;${workspaceFolder}\\..\\..\\toolchain\\bin;${env:PATH}",
     "LINKPLAY_RESOURCE_BIN": "E:\\c++\\mingw64\\bin"
   },
   "files.watcherExclude": {

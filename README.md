@@ -26,6 +26,7 @@
 | `.\linkplay.cmd dev` | 启动桌面开发模式，自动启动 Vite，按 Ctrl+C 退出 |
 | `.\linkplay.cmd test` | 运行 Rust 单元测试 |
 | `.\linkplay.cmd build` | 构建带内嵌前端的调试版程序，不制作安装包 |
+| `.\linkplay.cmd test-desktop` | 在已登录的 Windows 桌面执行采集、回环串流、交换角色及零滚轮输入测试 |
 | `npm.cmd run dev` | 单独预览前端，端口 1420，不能与桌面开发模式同时运行 |
 
 VS Code 里按 F5 构建并运行内嵌前端的调试版（.\linkplay.cmd run），不依赖本地端口，Ctrl+Shift+B 构建。重新构建前请先关闭运行中的程序。F5 不附加 Rust 断点调试器。生成的程序在 src-tauri/target/debug 下，保留同目录 WebView2Loader.dll。

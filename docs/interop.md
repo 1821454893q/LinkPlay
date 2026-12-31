@@ -18,7 +18,7 @@ LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时�
 
 ## 已验证范围
 
-自动化测试 `protocol::tests::encrypted_bidirectional_channel` 检查加密通道。另有错误访问码、失败重试和中止握手后端口重用测试。标记 `ignored` 的实机测试需要当前 Windows 桌面会话：`captures_primary_desktop_as_jpeg` 检查 GDI 采集与编码，`streams_desktop_over_authenticated_loopback` 在同一台电脑上用真实 TCP 回环连接两个 LinkPlay 端，检查认证、授权状态、JPEG 帧接收、RGBA 解码及尺寸和输入消息发送。回环测试不能替代两台物理电脑的防火墙、实际显示和键盘焦点验收。
+自动化测试 `protocol::tests::encrypted_bidirectional_channel` 检查加密通道。另有错误访问码、失败重试和中止握手后端口重用测试。标记 `ignored` 的实机测试需要当前 Windows 桌面会话：`captures_primary_desktop_as_jpeg` 检查 GDI 采集与编码，`streams_desktop_over_authenticated_loopback` 在同一台电脑上用真实 TCP 回环连接两个 LinkPlay 端，检查认证、授权状态、JPEG 帧接收、RGBA 解码及尺寸和输入消息发送。执行 `.\linkplay.cmd test-desktop` 也会运行 `switch_roles_after_read_only_stream`，验证同一会话输错访问码后重试、只读模式拒绝发出输入、持续观看超过 5 秒、双方先后停止及角色互换。回环测试不能替代两台物理电脑的防火墙、实际显示和键盘焦点验收。
 
 ## 后续参考方向
 

@@ -11,6 +11,10 @@ if "%~1"=="editor" (
   call code.cmd --locale zh-cn --extensions-dir "%CD%\build\extensions" --user-data-dir "%CD%\build\vscode-data" "%CD%"
   exit /b
 )
+if "%~1"=="test-desktop" (
+  cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --test-threads=1 --nocapture
+  exit /b
+)
 if "%~1"=="test" (
   cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
   exit /b

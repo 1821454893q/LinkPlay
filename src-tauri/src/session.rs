@@ -405,7 +405,10 @@ pub fn connect(state: tauri::State<Session>, ip: String, pin: String) -> Result<
     if pin.len() != 6 || !pin.bytes().all(|b| b.is_ascii_digit()) {
         return Err("请输入主机显示的六位访问码".into());
     }
-    let target = socket(&ip)?;
+    start_client(&state, socket(&ip)?, pin)
+}
+
+fn start_client(state: &Session, target: SocketAddr, pin: String) -> Result<Status, String> {
     state.start(|| {
         let shared = Shared::new(Status {
             phase: "connecting".into(),
@@ -580,6 +583,10 @@ pub fn frame(state: tauri::State<Session>) -> Response {
 
 #[tauri::command]
 pub fn input(state: tauri::State<Session>, message: InputMessage) -> Result<(), String> {
+    send_input(&state, message)
+}
+
+fn send_input(state: &Session, message: InputMessage) -> Result<(), String> {
     let shared = state
         .0
         .lock()
@@ -658,6 +665,60 @@ mod tests {
             .message
             .contains("访问码不正确"));
         host.close();
+    }
+
+    #[test]
+    #[ignore]
+    fn switch_roles_after_read_only_stream() {
+        fn wait_for(session: &Session, phase: &str) {
+            let started = Instant::now();
+            loop {
+                let status = session.snapshot();
+                if status.phase == phase {
+                    return;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(8),
+                    "waiting for {phase}: {}",
+                    status.message
+                );
+                thread::sleep(Duration::from_millis(30));
+            }
+        }
+        let a = Session::default();
+        let b = Session::default();
+        for (host, client, control) in [(&a, &b, false), (&b, &a, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            host.start(|| Ok(begin_host(listener, control, "123456".into())))
+                .unwrap();
+            start_client(client, addr, "000000".into()).unwrap();
+            wait_for(client, "idle");
+            assert!(client.snapshot().message.contains("访问码不正确"));
+            start_client(client, addr, "123456".into()).unwrap();
+            wait_for(client, "connected");
+            assert_eq!(client.snapshot().control, control);
+            assert_eq!(
+                send_input(client, InputMessage::Wheel { delta: 0 }).is_ok(),
+                control
+            );
+            if !control {
+                thread::sleep(Duration::from_secs(6));
+                assert_eq!(client.snapshot().phase, "connected");
+                assert!(client.snapshot().fps > 0);
+                println!("read-only FPS {}", client.snapshot().fps);
+                client.stop();
+                wait_for(host, "listening");
+                host.stop();
+            } else {
+                wait_for(host, "connected");
+                host.stop();
+                wait_for(client, "idle");
+                client.stop();
+            }
+            assert_eq!(a.snapshot().phase, "idle");
+            assert_eq!(b.snapshot().phase, "idle");
+        }
     }
 
     #[test]

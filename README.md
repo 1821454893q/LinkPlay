@@ -26,3 +26,7 @@ VS Code 里按 F5 构建并运行内嵌前端的调试版（.\linkplay.cmd run�
 Rust 使用 stable-x86_64-pc-windows-gnu。E:\c++\Rust\bin 中的 as.exe 和 dlltool.exe 来自本机 E:\c++\mingw64\bin。仅资源编译时通过 LINKPLAY_RESOURCE_BIN 引入完整的 MinGW 目录。避免把该目录提前加到全局 PATH，以免替换 Rust 自带的链接器。
 
 迁移到其他机器时可安装 Rust MSVC、Visual Studio Build Tools 和 Windows SDK，执行 `npm.cmd ci` 和 `npm.cmd run tauri dev`。本机专用脚本和 VS Code 路径需按新机器调整。
+
+## Git 提交约定
+
+使用支持 [AGENTS.md](AGENTS.md) 的编码助手时，每个独立功能、修复或文档变更验证通过后立即进行一次本地提交，配套测试随功能提交。开始新会话时请打开 LinkPlay 根目录。普通编辑器保存文件不会自动生成提交，远程推送需单独授权。

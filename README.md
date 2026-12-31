@@ -14,7 +14,7 @@
 
 当前原生实现只采集 Windows 主显示器，缩放到最大 1280 宽、JPEG 质量 58、目标约 10 FPS，实测编码约 6 FPS。这是双机连接的可用性基线，尚未达到 Sunshine 的 GPU 采编和低延迟水平。UDP、H.264、硬件编码、多屏选择、音频、穿透和公网部署尚未实现。现有局域网仅用于可信网络验证；Noise 通道加密画面与输入，但访问码前握手不提供主机身份认证，不应暴露到公网。
 
-运行 `.\linkplay.cmd package` 一次完成构建和 ZIP 打包。分步操作可先执行 `.\linkplay.cmd build`，再执行 `.\package.ps1 -Package`，只打包 LinkPlay、WebView2Loader 和说明，不携带任何第三方串流程序。Sunshine、Moonlight Qt 与 moonlight-common-c 仅作为实现逻辑参考，见[互通与参考边界](docs/interop.md)。
+运行 `.\linkplay.cmd build` 即可生成 `build\linkplay.exe`、`WebView2Loader.dll`、`README.md` 和 `build\LinkPlay.zip`。再次构建会覆盖同名文件，不保留历史版本。`buidl` 和 `package` 也可执行同一操作。Sunshine、Moonlight Qt 与 moonlight-common-c 仅作为实现逻辑参考，见[互通与参考边界](docs/interop.md)。
 ## 本机启动
 
 在 E:\rust\projects\LinkPlay 下运行下列命令。
@@ -25,11 +25,11 @@
 | `.\linkplay.cmd run` | 构建并启动内嵌前端的调试版，不依赖 Vite 服务 |
 | `.\linkplay.cmd dev` | 启动桌面开发模式，自动启动 Vite，按 Ctrl+C 退出 |
 | `.\linkplay.cmd test` | 运行 Rust 单元测试 |
-| `.\linkplay.cmd build` | 构建带内嵌前端的调试版程序，不制作安装包 |
+| `.\linkplay.cmd build` | 构建内嵌前端的调试版并覆盖 build 目录中的程序与便携 ZIP |
 | `.\linkplay.cmd test-desktop` | 在已登录的 Windows 桌面执行采集、回环串流、交换角色及零滚轮输入测试 |
 | `npm.cmd run dev` | 单独预览前端，端口 1420，不能与桌面开发模式同时运行 |
 
-VS Code 里按 F5 构建并运行内嵌前端的调试版（.\linkplay.cmd run），不依赖本地端口，Ctrl+Shift+B 构建。重新构建前请先关闭运行中的程序。F5 不附加 Rust 断点调试器。生成的程序在 src-tauri/target/debug 下，保留同目录 WebView2Loader.dll。
+VS Code 里按 F5 构建并运行内嵌前端的调试版（.\linkplay.cmd run），不依赖本地端口，Ctrl+Shift+B 构建。重新构建前请先关闭运行中的程序。F5 不附加 Rust 断点调试器。生成的程序在 build 下，保留同目录 WebView2Loader.dll。
 
 ## 开发环境
 

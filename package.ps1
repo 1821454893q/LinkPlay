@@ -1,20 +1,16 @@
 ﻿param([switch]$Package)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-if (!$Package) {
-    Write-Error '先执行 .\linkplay.cmd build，再执行 .\package.ps1 -Package。'
-    exit 1
-}
+if (!$Package) { throw '请执行 .\linkplay.cmd build。' }
 $source = Join-Path $PSScriptRoot 'src-tauri/target/debug'
-$binary = Join-Path $source 'linkplay.exe'
-$loader = Join-Path $source 'WebView2Loader.dll'
-foreach ($file in $binary,$loader) {
-    if (!(Test-Path -LiteralPath $file)) { throw "缺少构建产物：$file" }
-}
-$bundle = Join-Path $PSScriptRoot ('build/LinkPlay-native-' + (Get-Date -Format yyyyMMdd-HHmmss))
-New-Item -ItemType Directory -Force $bundle | Out-Null
-Copy-Item -LiteralPath $binary,$loader,(Join-Path $PSScriptRoot 'README.md') -Destination $bundle
-$archive = "$bundle.zip"
-tar.exe -a -cf $archive -C $bundle .
+$dest = Join-Path $PSScriptRoot 'build'
+$files = @('linkplay.exe', 'WebView2Loader.dll', 'README.md')
+New-Item -ItemType Directory -Force -Path $dest | Out-Null
+Copy-Item -LiteralPath (Join-Path $source 'linkplay.exe'),(Join-Path $source 'WebView2Loader.dll'),(Join-Path $PSScriptRoot 'README.md') -Destination $dest -Force
+
+# 只归档运行文件，排除 build 下的缓存和开发工具。
+$archive = Join-Path $dest 'LinkPlay.zip'
+tar.exe -a -cf $archive -C $dest @files
 if ($LASTEXITCODE) { throw '打包失败' }
+Write-Output (Join-Path $dest 'linkplay.exe')
 Write-Output $archive

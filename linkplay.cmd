@@ -19,18 +19,15 @@ if "%~1"=="test" (
   cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
   exit /b
 )
-if "%~1"=="run" (
-  call npm.cmd run tauri build -- --debug --no-bundle || exit /b 1
-  "src-tauri\target\debug\linkplay.exe"
-  exit /b
-)
-if "%~1"=="package" (
-  call npm.cmd run tauri build -- --debug --no-bundle || exit /b 1
-  powershell.exe -NoProfile -File "%~dp0package.ps1" -Package || exit /b 1
-  exit /b 0
-)
-if "%~1"=="build" (
-  call npm.cmd run tauri build -- --debug --no-bundle
-  exit /b
-)
+if /i "%~1"=="run" goto build
+if /i "%~1"=="build" goto build
+if /i "%~1"=="buidl" goto build
+if /i "%~1"=="package" goto build
 call npm.cmd run tauri dev
+exit /b %errorlevel%
+
+:build
+call npm.cmd run tauri build -- --debug --no-bundle || exit /b 1
+powershell.exe -NoProfile -File "%~dp0package.ps1" -Package || exit /b 1
+if /i "%~1"=="run" "%~dp0build\linkplay.exe"
+exit /b %errorlevel%

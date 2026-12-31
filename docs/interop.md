@@ -2,7 +2,7 @@
 
 [操作说明](../README.md) · [技术架构](architecture.md)
 
-LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时不依赖 Sunshine、Moonlight 或 moonlight-common-c 的可执行文件、库或服务。上游只用于理解成熟串流程序的模块划分、资源生命周期和边界处理。当前协议是 LinkPlay 自有 TCP + Noise 通道，与 GameStream 不兼容。
+LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时不依赖 Sunshine、Moonlight 或 moonlight-common-c 的可执行文件、库或服务。上游只用于理解成熟串流程序的模块划分、资源生命周期和边界处理。当前协议是 LinkPlay 自有加密 UDP 视频和 TCP + Noise 控制通道，与 GameStream 不兼容。
 
 | LinkPlay 模块 | 参考的上游逻辑 | 当前实现与差异 |
 | --- | --- | --- |
@@ -37,6 +37,14 @@ LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时�
 对照 Sunshine [nvenc_base.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/nvenc/nvenc_base.cpp) 的低延迟模式、码率和 IDR 处理。LinkPlay [hardware.rs](../src-tauri/src/hardware.rs) 通过 Windows Media Foundation 选择支持 NV12 → H.264 的异步硬件 MFT，使用系统内存提交 NV12，校验首个 Annex B 关键帧。未实现 GPU 纹理直通。初始化、事件超时或编码错误会切回 OpenH264。被控端显示实际编码路径。
 
 本机 GT 1030 的 hardware_probe 枚举到 0 个兼容硬件 MFT，验证了软件回退。硬件输出、耗时与不同驱动兼容性待验证。
+
+## UDP 与丢包恢复
+
+对照 [Sunshine stream.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/stream.cpp) 的分片、纠错、分批发送和 [RtpVideoQueue.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/RtpVideoQueue.c) 的乱序处理。LinkPlay 使用自有分组 XOR，每 8 个数据包附加 1 个校验包，单组最多修复 1 个丢包。上游采用 Reed-Solomon。单个 UDP 负载最大 1178 字节。会话密钥经 Noise 通道交付，按帧号和分片号使用 ChaCha20-Poly1305 认证，重连重新生成密钥。接收窗口 5 帧，缺片等待 45 ms。
+
+对照 [VideoDepacketizer.c](https://github.com/moonlight-stream/moonlight-common-c/blob/44e770af3c04c440bca21856785bde3e936bf163/src/VideoDepacketizer.c) 的参考帧失效处理。丢失不可修复的帧时请求 IDR，丢弃依赖丢失参考帧的画面。控制通道通知已发送帧号，用于发现整个尾帧丢失。持续约 1 秒没有恢复则切换到 TCP 并重新请求关键帧。键鼠、配对与反馈始终经 TCP 发送。未实现公网发现、打洞或中继。
+
+实测通过 UDP 真实套接字回环、分片乱序与重复、篡改拒收、逐个分片模拟丢失、组内丢失两个分片、末帧全丢、IDR 请求及切回 TCP。见 [udp.rs](../src-tauri/src/udp.rs) 和 [transport.rs](../src-tauri/src/transport.rs) 的测试。桌面采集测试也确认实际协商 UDP，并在主动要求回退后继续收到解码画面。
 
 ## 后续参考方向
 

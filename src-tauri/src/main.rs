@@ -7,6 +7,8 @@ mod hardware;
 mod input;
 mod protocol;
 mod session;
+mod transport;
+mod udp;
 mod video;
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};

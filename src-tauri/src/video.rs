@@ -14,6 +14,7 @@ pub struct Encoder {
     codec: openh264::encoder::Encoder,
     yuv: YUVBuffer,
     start: Instant,
+    started: bool,
 }
 
 impl Encoder {
@@ -38,9 +39,19 @@ impl Encoder {
             hardware: crate::hardware::Hardware::new(w, h, mbps.clamp(1, 20) * 1_000_000).ok(),
             yuv: YUVBuffer::new(w, h),
             start: Instant::now(),
+            started: false,
         })
     }
 
+    pub fn force_idr(&mut self) {
+        if let Some(gpu) = &self.hardware {
+            if gpu.force_idr().is_err() {
+                self.hardware = None;
+            }
+        } else if self.started {
+            self.codec.force_intra_frame();
+        }
+    }
     pub fn hardware(&self) -> bool {
         self.hardware.is_some()
     }
@@ -53,6 +64,7 @@ impl Encoder {
                 Err(_) => self.hardware = None, // Fresh software encoder starts with an IDR.
             }
         }
+        self.started = true;
         let pts = Timestamp::from_millis(self.start.elapsed().as_millis() as u64);
         self.codec
             .encode_at(&self.yuv, pts)
@@ -101,11 +113,18 @@ impl Decoder {
             return Ok(None);
         }
         self.current = None;
+        let mut unit = std::mem::take(&mut self.access_unit);
+        let result = self.decode(&unit);
+        unit.clear();
+        self.access_unit = unit;
+        result
+    }
+    pub fn decode(&mut self, unit: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let decoded = self
             .codec
-            .decode(&self.access_unit)
+            .decode(unit)
             .map_err(|e| format!("H.264 解码失败：{e}"))?;
-        self.access_unit.clear();
+
         let Some(image) = decoded else {
             return Ok(None);
         };

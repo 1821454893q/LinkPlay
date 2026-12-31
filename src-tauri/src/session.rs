@@ -2,6 +2,7 @@ use crate::{
     capture::Capturer,
     input::{Injector, InputMessage},
     protocol::{Connection, PORT},
+    transport::{self, Item, ReceiverLoop},
 };
 use rand::Rng;
 use serde::Serialize;
@@ -28,6 +29,9 @@ pub struct Status {
     pub width: u32,
     pub height: u32,
     pub hardware: bool,
+    pub udp: bool,
+    pub repaired: u32,
+    pub dropped: u32,
     pub fps: u32,
     pub bytes: u64,
 }
@@ -161,6 +165,7 @@ fn host_connection(
         .peer_addr()
         .map(|a| a.ip().to_string())
         .unwrap_or_default();
+    let endpoints = socket.local_addr().ok().zip(socket.peer_addr().ok());
     let result = Connection::accept(socket, &shared.stop);
     let connection = match result {
         Ok(connection) => connection,
@@ -232,10 +237,13 @@ fn host_connection(
         }
     };
     let (_, _, width, height) = capture.dimensions();
+    let listener = endpoints
+        .filter(|_| requested["udp"] == true)
+        .and_then(|(local, peer)| transport::Listener::bind(local, peer));
     if send_json(
         &connection,
         &serde_json::json!({
-            "type":"accepted","codec":CODEC, "control":allow_control, "width":width, "height":height
+            "type":"accepted","codec":CODEC,"udp":listener.as_ref().map(|l|&l.offer), "control":allow_control, "width":width, "height":height
         }),
     )
     .is_err()
@@ -246,7 +254,20 @@ fn host_connection(
         connection.close();
         return;
     }
+    let mut udp = match listener {
+        Some(listener) => match listener.negotiate(&connection) {
+            Ok(v) => v,
+            Err(e) => {
+                connection.close();
+                shared.connection.lock().unwrap().take();
+                shared.update(|s| s.message = e);
+                return;
+            }
+        },
+        None => None,
+    };
     shared.update(|s| {
+        s.udp = udp.is_some();
         s.phase = "connected".into();
         s.pin.clear();
         s.message = format!("已连接 {peer}");
@@ -257,6 +278,9 @@ fn host_connection(
 
     let reader_connection = connection.clone();
     let reader_stop = shared.stop.clone();
+    let refresh = Arc::new(AtomicBool::new(false));
+    let fallback = Arc::new(AtomicBool::new(false));
+    let (idr, tcp) = (refresh.clone(), fallback.clone());
     let input = thread::spawn(move || {
         let mut injector = Injector::default();
         while !reader_stop.load(Ordering::Acquire) && !reader_connection.is_closed() {
@@ -268,6 +292,8 @@ fn host_connection(
                         }
                     }
                 }
+                Ok(cmd) if cmd == [5] => idr.store(true, Ordering::Release),
+                Ok(cmd) if cmd == [6] => tcp.store(true, Ordering::Release),
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -276,6 +302,8 @@ fn host_connection(
         injector.release_all();
     });
 
+    let mut last_idr = None;
+    let mut heartbeat = Instant::now();
     let mut pending = false;
     let mut frame_id = 0u32;
     let mut frames = 0u32;
@@ -283,6 +311,22 @@ fn host_connection(
     let mut last_report = Instant::now();
     while !shared.stop.load(Ordering::Acquire) && !connection.is_closed() {
         let started = Instant::now();
+        if udp.is_some() && fallback.load(Ordering::Acquire) {
+            if connection.send(&[6]).is_err() {
+                break;
+            }
+            udp = None;
+            refresh.store(true, Ordering::Release);
+            last_idr = None;
+            shared.update(|s| s.udp = false);
+        }
+        if last_idr.is_none_or(|t: Instant| t.elapsed() >= Duration::from_millis(200))
+            && refresh.swap(false, Ordering::AcqRel)
+        {
+            capture.force_idr();
+            pending = true;
+            last_idr = Some(Instant::now());
+        }
         match capture.grab() {
             Ok(changed) if changed || pending => {
                 let unit = match capture.encode() {
@@ -294,14 +338,25 @@ fn host_connection(
                 };
                 pending = unit.is_empty();
                 if !pending {
-                    if shared.stop.load(Ordering::Acquire)
-                        || send_frame(&connection, &unit, frame_id).is_err()
-                    {
+                    if shared.stop.load(Ordering::Acquire) {
                         break;
+                    }
+                    if let Some(sender) = &mut udp {
+                        match sender.send(frame_id, &unit) {
+                            Ok(n) => bytes += n,
+                            Err(_) => {
+                                fallback.store(true, Ordering::Release);
+                                continue;
+                            }
+                        }
+                    } else {
+                        if send_frame(&connection, &unit, frame_id).is_err() {
+                            break;
+                        }
+                        bytes += (unit.len() + unit.len().div_ceil(FRAME_CHUNK) * 27) as u64;
                     }
                     frame_id = frame_id.wrapping_add(1);
                     frames += 1;
-                    bytes += (unit.len() + unit.len().div_ceil(FRAME_CHUNK) * 27) as u64;
                 }
             }
             Ok(_) => {} // No desktop change. Don't encode a duplicate frame.
@@ -310,10 +365,17 @@ fn host_connection(
                 break;
             }
         }
-        if last_report.elapsed() >= Duration::from_secs(1) {
-            if connection.send(&[3]).is_err() {
+        if heartbeat.elapsed() >= Duration::from_millis(250) {
+            let mut mark = vec![3];
+            if udp.is_some() {
+                mark.extend_from_slice(&frame_id.to_be_bytes());
+            }
+            if connection.send(&mark).is_err() {
                 break;
             }
+            heartbeat = Instant::now();
+        }
+        if last_report.elapsed() >= Duration::from_secs(1) {
             let fps = (frames as f64 / last_report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
                 s.hardware = capture.hardware();
@@ -340,6 +402,7 @@ fn host_connection(
             s.phase = "listening".into();
             s.message = "控制端已断开，等待新的连接".into();
             s.hardware = false;
+            s.udp = false;
             s.fps = 0;
             s.bytes = 0;
         });
@@ -501,7 +564,7 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) 
     }
     if let Err(error) = send_json(
         &connection,
-        &serde_json::json!({"type":"auth","pin":pin,"codec":CODEC,"mbps":mbps}),
+        &serde_json::json!({"type":"auth","pin":pin,"udp":true,"codec":CODEC,"mbps":mbps}),
     ) {
         shared.update(|s| {
             s.phase = "idle".into();
@@ -539,6 +602,23 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) 
         connection.close();
         return;
     }
+    let udp = match ack
+        .as_ref()
+        .and_then(|v| serde_json::from_value::<transport::Offer>(v["udp"].clone()).ok())
+    {
+        Some(offer) => match transport::negotiate(target, offer, &connection) {
+            Ok(u) => u,
+            Err(e) => {
+                shared.update(|s| {
+                    s.phase = "idle".into();
+                    s.message = e;
+                });
+                connection.close();
+                return;
+            }
+        },
+        None => None,
+    };
     let control = ack
         .as_ref()
         .and_then(|v| v.get("control"))
@@ -556,6 +636,7 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) 
         .unwrap_or(0) as u32;
     shared.update(|s| {
         s.phase = "connected".into();
+        s.udp = udp.is_some();
         s.control = control;
         s.width = width;
         s.height = height;
@@ -576,26 +657,34 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) 
     let mut frames = 0u32;
     let mut bytes = 0u64;
     let mut report = Instant::now();
+    let mut receiver = ReceiverLoop::new(connection.clone(), udp);
     loop {
-        match connection.receive() {
-            Ok(packet) if packet == [3] => {}
-            Ok(packet) => {
-                bytes += packet.len() as u64 + 18;
-                match decoder.push(&packet) {
-                    Ok(Some(pixels)) => {
-                        *shared.frame.lock().unwrap() = Some(pixels);
-                        frames += 1;
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        shared.update(|s| {
-                            s.phase = "idle".into();
-                            s.message = error;
-                        });
-                        break;
-                    }
-                }
+        let result = match receiver.next() {
+            Ok(Item::Control(p)) if p == [3] => Ok(None),
+            Ok(Item::Control(p)) if p == [6] => {
+                shared.update(|s| s.udp = false);
+                Ok(None)
             }
+            Ok(Item::Control(p)) => {
+                bytes += p.len() as u64 + 18;
+                decoder.push(&p)
+            }
+            Ok(Item::Video(unit)) => match decoder.decode(&unit) {
+                Ok(Some(pixels)) => Ok(Some(pixels)),
+                _ => {
+                    receiver.recover();
+                    Ok(None)
+                }
+            },
+            Ok(Item::Tick) => Ok(None),
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(Some(pixels)) => {
+                *shared.frame.lock().unwrap() = Some(pixels);
+                frames += 1;
+            }
+            Ok(None) => {}
             Err(error) => {
                 if !shared.stop.load(Ordering::Acquire) {
                     shared.update(|s| {
@@ -616,6 +705,7 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) 
                 });
                 break;
             }
+            bytes += std::mem::take(&mut receiver.bytes);
             #[cfg(test)]
             println!(
                 "received {} frames, {} bytes in {:?}",
@@ -626,6 +716,10 @@ fn client_loop(target: SocketAddr, pin: String, shared: Arc<Shared>, mbps: u32) 
             let fps = (frames as f64 / report.elapsed().as_secs_f64()).round() as u32;
             shared.update(|s| {
                 s.fps = fps;
+                if let Some(q) = receiver.stats() {
+                    s.repaired = q.repaired;
+                    s.dropped = q.dropped;
+                }
                 s.bytes = (bytes as f64 / report.elapsed().as_secs_f64()) as u64;
             });
             frames = 0;
@@ -858,6 +952,7 @@ mod tests {
         let status = client.status.lock().unwrap().clone();
         assert_eq!(status.phase, "connected", "{}", status.message);
         assert!(status.control);
+        assert!(status.udp, "expected authenticated UDP media");
         assert!(frame_seen, "no frame received");
         let frame = client.frame.lock().unwrap().clone().unwrap();
         let w = u32::from_le_bytes(frame[0..4].try_into().unwrap());
@@ -867,6 +962,17 @@ mod tests {
         assert_eq!(frame.len(), (8 + 4 * w * h) as usize);
         assert!(frame[8..].chunks_exact(4).all(|p| p[3] == 255));
         let connection = client.connection.lock().unwrap().clone().unwrap();
+        // Force a live path switch; the first TCP frame must be decodable.
+        client.frame.lock().unwrap().take();
+        connection.send(&[6]).unwrap();
+        for _ in 0..100 {
+            if !client.status.lock().unwrap().udp && client.frame.lock().unwrap().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert!(!client.status.lock().unwrap().udp);
+        assert!(client.frame.lock().unwrap().is_some());
         let input = serde_json::to_vec(&InputMessage::Wheel { delta: 0 }).unwrap();
         let mut packet = vec![2];
         packet.extend_from_slice(&input);

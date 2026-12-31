@@ -219,6 +219,14 @@ impl Hardware {
         Err(E_FAIL.into())
     }
 
+    pub fn force_idr(&self) -> Result<()> {
+        unsafe {
+            self.device
+                .transform
+                .cast::<ICodecAPI>()?
+                .SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &1u32.into())
+        }
+    }
     pub fn encode(&mut self, yuv: &YUVBuffer, pts: i64) -> Result<Vec<u8>> {
         let (y, uv) = self.nv12.split_at_mut(yuv.y().len());
         y.copy_from_slice(yuv.y());

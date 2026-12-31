@@ -5,14 +5,14 @@
 ## Windows 双机原生测试版
 
 
-两台 x64 Windows 电脑使用同一个 LinkPlay，不安装、不打包、不调用 Sunshine 或 Moonlight 可执行文件。运行 `linkplay.exe` 时保留同目录 `WebView2Loader.dll`，WebView2 使用系统运行时。程序监听 TCP `47991`，首次使用时 Windows 防火墙可能询问局域网访问权限。
+两台 x64 Windows 电脑使用同一个 LinkPlay，不安装、不打包、不调用 Sunshine 或 Moonlight 可执行文件。运行 `linkplay.exe` 时保留同目录 `WebView2Loader.dll`，WebView2 使用系统运行时。共享时使用 TCP 和 UDP `47991`，首次使用时 Windows 防火墙可能询问局域网访问权限。
 
 1. 被控电脑选择“允许被控”。需要远端键鼠时勾选授权，再点击“开启共享”，界面会显示本机 IPv4 和随机六位访问码。
 2. 控制电脑选择“控制其他设备”，输入同一网段的 IPv4 和六位访问码，点击“连接桌面”。
-3. 已授权时点击远程画面取得键盘焦点后移动鼠标、点击或输入。两端需同步更新到 0.3.0。控制端可以选择 H.264 目标码率，默认 5 Mbps。当前自有协议不兼容手机 Moonlight。
+3. 已授权时点击远程画面取得键盘焦点后移动鼠标、点击或输入。两端请使用同一版本。局域网或可信虚拟局域网内优先使用加密 UDP 视频，探测失败时自动回退 TCP。控制端可以选择 H.264 目标码率，默认 5 Mbps。当前自有协议不兼容手机 Moonlight。
 4. 任一端停止或断开时释放已按下的键盘键和鼠标按钮；断开后被控端会显示新的访问码。连续五次输错会停止共享。
 
-当前原生实现只采集 Windows 主显示器，缩放到最大 1280 宽、H.264 优先硬件编码，自动回退软件编码、动态画面目标上限 60 FPS。优先使用 DXGI Desktop Duplication，无法启用时回退 GDI。静止时 DXGI 跳过重复帧，帧率会下降。UDP、多屏选择、音频、穿透和公网部署尚未实现。现有局域网仅用于可信网络验证；Noise 通道加密画面与输入，但访问码前握手不提供主机身份认证，不应暴露到公网。
+当前原生实现只采集 Windows 主显示器，缩放到最大 1280 宽、H.264 优先硬件编码，自动回退软件编码、动态画面目标上限 60 FPS。优先使用 DXGI Desktop Duplication，无法启用时回退 GDI。静止时 DXGI 跳过重复帧，帧率会下降。多屏选择、音频、穿透和公网部署尚未实现。现有局域网仅用于可信网络验证；Noise 通道加密画面与输入，但访问码前握手不提供主机身份认证，不应暴露到公网。
 
 运行 `.\linkplay.cmd build` 即可生成 `build\linkplay.exe`、`WebView2Loader.dll`、`README.md` 和 `build\LinkPlay.zip`。再次构建会覆盖同名文件，不保留历史版本。`buidl` 和 `package` 也可执行同一操作。Sunshine、Moonlight Qt 与 moonlight-common-c 仅作为实现逻辑参考，见[互通与参考边界](docs/interop.md)。
 ## 本机启动

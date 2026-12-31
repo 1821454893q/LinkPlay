@@ -138,6 +138,9 @@ impl Capturer {
         }
     }
 
+    pub fn force_idr(&mut self) {
+        self.encoder.force_idr()
+    }
     pub fn hardware(&self) -> bool {
         self.encoder.hardware()
     }

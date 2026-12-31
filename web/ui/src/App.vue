@@ -2,8 +2,8 @@
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
-type Status = { phase: string; message: string; pin: string; control: boolean; width: number; height: number; hardware: boolean; fps: number; bytes: number }
-const idle = (): Status => ({phase:'idle',message:'',pin:'',control:false,width:0,height:0,hardware:false,fps:0,bytes:0})
+type Status = { phase: string; message: string; pin: string; control: boolean; width: number; height: number; udp:boolean; repaired:number; dropped:number; hardware: boolean; fps: number; bytes: number }
+const idle = (): Status => ({phase:'idle',message:'',pin:'',control:false,width:0,height:0,udp:false,repaired:0,dropped:0,hardware:false,fps:0,bytes:0})
 const host = ref(false)
 const displays = ref('等待检测')
 const ips = ref<string[]>([])
@@ -260,7 +260,7 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
           <p>一次性访问码</p><strong class="code">{{ status.pin }}</strong>
         </template>
         <p>{{ status.control ? '已授权键鼠' : '仅观看' }} · {{ status.message }}</p>
-        <p v-if="status.phase === 'connected'">{{ status.hardware ? "GPU 硬编" : "OpenH264 软编" }} · {{ status.width }} × {{ status.height }} · 发送 {{ status.fps }} FPS · {{ (status.bytes * 8 / 1e6).toFixed(2) }} Mbps</p>
+        <p v-if="status.phase === 'connected'">{{ status.udp ? "UDP" : "TCP" }} · {{ status.hardware ? "GPU 硬编" : "OpenH264 软编" }} · {{ status.width }} × {{ status.height }} · 发送 {{ status.fps }} FPS · {{ (status.bytes * 8 / 1e6).toFixed(2) }} Mbps</p>
       </template>
       <button v-if="status.phase === 'idle'" class="active" :disabled="busy || !isTauri()" @click="startHost">开启共享</button>
       <button v-else class="stop" :disabled="busy" @click="stop">停止共享</button>
@@ -282,9 +282,10 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
       </template>
       <template v-else>
         <div class="toolbar">
-          <span>{{ status.control ? '键鼠已授权：点击画面操作' : '仅观看模式' }} · 解码 {{ status.fps }} / 绘制 {{ drawnFps }} FPS · H.264 {{ (status.bytes * 8 / 1e6).toFixed(2) }} Mbps</span>
+          <span>{{ status.control ? '键鼠已授权：点击画面操作' : '仅观看模式' }} · 解码 {{ status.fps }} / 绘制 {{ drawnFps }} FPS · {{ status.udp ? "UDP" : "TCP" }} {{ (status.bytes * 8 / 1e6).toFixed(2) }} Mbps</span>
           <button class="stop" @click="stop">断开连接</button>
         </div>
+        <small v-if="status.udp">已修复 {{ status.repaired }} 个分片 · 丢弃 {{ status.dropped }} 帧</small>
         <canvas v-if="hasFrame" ref="viewer" class="viewer" aria-label="远程电脑桌面" draggable="false" tabindex="0"
           @blur="releaseInput" @mousemove="onMove" @mousedown="onButton($event, true)" @mouseup="onButton($event, false)" @contextmenu.prevent
           @wheel.prevent="onWheel" @keydown="onKey" @keyup="onKey" />

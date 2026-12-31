@@ -161,3 +161,14 @@ impl Drop for Injector {
         self.release_all();
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn windows_accepts_neutral_wheel_event() {
+        let mut injector = Injector::default();
+        injector.apply(InputMessage::Wheel { delta: 0 }).unwrap();
+    }
+}

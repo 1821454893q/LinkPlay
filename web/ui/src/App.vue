@@ -14,6 +14,23 @@ const pin = ref('')
 const busy = ref(false)
 const hasFrame = ref(false)
 let generation = 0
+const drawnFps = ref(0)
+type PixelEvent = { getBuffer(): ArrayBuffer }
+type WebView = {
+  addEventListener(name: 'sharedbufferreceived', listener: (e: PixelEvent) => void): void
+  removeEventListener(name: 'sharedbufferreceived', listener: (e: PixelEvent) => void): void
+  releaseBuffer(buffer: ArrayBuffer): void
+}
+const webview = (window as Window & {chrome?: {webview?: WebView}}).chrome?.webview
+let sharedPixels: ArrayBuffer | undefined
+function onPixels(event: PixelEvent) {
+  if (sharedPixels) webview?.releaseBuffer(sharedPixels)
+  sharedPixels = event.getBuffer()
+}
+let framePending = false
+let frameTick = 0
+let drawn = 0
+let periodStart = 0
 const viewer = ref<HTMLCanvasElement | null>(null)
 const heldKeys = new Set<number>()
 const heldButtons = new Set<number>()
@@ -28,6 +45,7 @@ async function refresh() {
 
 function clearFrame() {
   generation++
+  drawn = drawnFps.value = periodStart = 0
   hasFrame.value = false
   heldKeys.clear()
   heldButtons.clear()
@@ -156,41 +174,66 @@ async function pollStatus() {
   if (!disposed) window.setTimeout(pollStatus, 250)
 }
 
-async function pumpFrames() {
-  if (!disposed && isTauri() && !host.value && status.value.phase === 'connected') {
-    try {
-      const before = generation
-      const raw = await invoke<ArrayBuffer>('frame')
-      if (raw.byteLength >= 8 && before === generation && !disposed) {
-        const header = new DataView(raw)
-        const w = header.getUint32(0, true), h = header.getUint32(4, true)
-        if (!w || !h || raw.byteLength !== 8 + w*h*4) throw Error('画面尺寸无效')
-        hasFrame.value = true
-        await nextTick()
-        const canvas = viewer.value
-        if (canvas && before === generation) {
-          if (canvas.width !== w) canvas.width = w
-          if (canvas.height !== h) canvas.height = h
-          const pixels = new ImageData(new Uint8ClampedArray(raw, 8), w, h)
-          canvas.getContext('2d')?.putImageData(pixels, 0, 0)
-        }
-      }
-    } catch (e) { status.value.message = String(e) }
+function pumpFrames(now: number) {
+  if (disposed) return
+  frameTick = requestAnimationFrame(pumpFrames)
+  if (host.value || status.value.phase !== 'connected') return
+  if (!periodStart) periodStart = now
+  if (now - periodStart >= 1000) {
+    drawnFps.value = Math.round(drawn * 1000 / (now - periodStart))
+    periodStart = now
+    drawn = 0
   }
-  if (!disposed) window.setTimeout(pumpFrames, 80)
+  // At most one IPC request in flight. Rust retains only the latest frame.
+  if (!framePending) void drawLatest()
+}
+
+async function drawLatest() {
+  framePending = true
+  try {
+    const before = generation
+    const shared = sharedPixels
+    const raw = await invoke<ArrayBuffer>('frame', {shared: !!shared})
+    if (raw.byteLength >= 8 && before === generation && !disposed) {
+      const header = new DataView(raw)
+      const w = header.getUint32(0, true), h = header.getUint32(4, true)
+      const data = raw.byteLength === 8 ? shared : raw
+      const offset = raw.byteLength === 8 ? 0 : 8
+      if (!data || !w || !h || data.byteLength < offset + w*h*4) throw Error('画面尺寸无效')
+      hasFrame.value = true
+      await nextTick()
+      const canvas = viewer.value
+      if (canvas && before === generation) {
+        if (canvas.width !== w) canvas.width = w
+        if (canvas.height !== h) canvas.height = h
+        const pixels = new ImageData(new Uint8ClampedArray(data, offset, w*h*4), w, h)
+        const ctx = canvas.getContext('2d', {alpha: false})
+        if (!ctx) throw Error('无法创建画布')
+        ctx.putImageData(pixels, 0, 0)
+        drawn++
+      }
+    }
+  } catch (e) { status.value.message = String(e) }
+  finally { framePending = false }
 }
 
 const phaseNames: Record<string,string> = { idle:'未连接', connecting:'正在建立加密连接…', listening:'正在等待控制端', connected:'已连接远程桌面' }
 onMounted(async () => {
   await refresh()
   if (isTauri()) {
+    if (webview) {
+      webview.addEventListener('sharedbufferreceived', onPixels)
+      void invoke('share_pixels').catch(() => {}) // Binary IPC remains available.
+    }
     ips.value = await invoke<string[]>('addresses')
-    void pollStatus(); void pumpFrames()
+    void pollStatus(); frameTick = requestAnimationFrame(pumpFrames)
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('blur', releaseInput); window.addEventListener('mouseup', onPointerRelease)
   }
 })
-onBeforeUnmount(() => { disposed = true; releaseInput(); clearFrame(); document.removeEventListener('visibilitychange', onVisibility)
+onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releaseInput(); clearFrame(); document.removeEventListener('visibilitychange', onVisibility)
+  webview?.removeEventListener('sharedbufferreceived', onPixels)
+  if (sharedPixels) webview?.releaseBuffer(sharedPixels)
   window.removeEventListener('blur', releaseInput); window.removeEventListener('mouseup', onPointerRelease) })
 </script>
 
@@ -216,7 +259,7 @@ onBeforeUnmount(() => { disposed = true; releaseInput(); clearFrame(); document.
           <p>一次性访问码</p><strong class="code">{{ status.pin }}</strong>
         </template>
         <p>{{ status.control ? '已授权键鼠' : '仅观看' }} · {{ status.message }}</p>
-        <p v-if="status.phase === 'connected'">远端 {{ status.width }} × {{ status.height }} · 当前 {{ status.fps }} FPS</p>
+        <p v-if="status.phase === 'connected'">远端 {{ status.width }} × {{ status.height }} · 发送 {{ status.fps }} FPS</p>
       </template>
       <button v-if="status.phase === 'idle'" class="active" :disabled="busy || !isTauri()" @click="startHost">开启共享</button>
       <button v-else class="stop" :disabled="busy" @click="stop">停止共享</button>
@@ -235,7 +278,7 @@ onBeforeUnmount(() => { disposed = true; releaseInput(); clearFrame(); document.
       </template>
       <template v-else>
         <div class="toolbar">
-          <span>{{ status.control ? '键鼠已授权：点击画面取得焦点后操作' : '仅观看模式' }} · {{ status.fps }} FPS</span>
+          <span>{{ status.control ? '键鼠已授权：点击画面操作' : '仅观看模式' }} · 解码 {{ status.fps }} / 绘制 {{ drawnFps }} FPS</span>
           <button class="stop" @click="stop">断开连接</button>
         </div>
         <canvas v-if="hasFrame" ref="viewer" class="viewer" aria-label="远程电脑桌面" draggable="false" tabindex="0"

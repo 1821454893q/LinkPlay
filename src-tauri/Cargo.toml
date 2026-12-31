@@ -7,6 +7,7 @@ edition = "2021"
 tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
+webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi"] }
 jpeg-encoder = { version = "0.7", features = ["simd"] }
 tauri = { version = "2.13.1", features = [] }

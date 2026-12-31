@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod capture;
+mod display;
 mod duplication;
 mod input;
 mod protocol;
@@ -34,6 +35,7 @@ fn main() {
             session::stop,
             session::status,
             session::frame,
+            display::share_pixels,
             session::input,
             session::addresses
         ])

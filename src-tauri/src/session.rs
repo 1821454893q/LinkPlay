@@ -617,8 +617,8 @@ pub fn status(state: tauri::State<Session>) -> Status {
 }
 
 #[tauri::command]
-pub fn frame(state: tauri::State<Session>) -> Response {
-    let bytes = state
+pub fn frame(state: tauri::State<Session>, shared: bool) -> Response {
+    let mut bytes = state
         .0
         .lock()
         .ok()
@@ -627,6 +627,9 @@ pub fn frame(state: tauri::State<Session>) -> Response {
                 .and_then(|s| s.frame.lock().ok().and_then(|mut v| v.take()))
         })
         .unwrap_or_default();
+    if shared && bytes.len() > 8 && crate::display::publish(&bytes[8..]) {
+        bytes.truncate(8);
+    }
     Response::new(bytes)
 }
 

@@ -268,8 +268,8 @@ onBeforeUnmount(() => { disposed = true; cancelAnimationFrame(frameTick); releas
     <section v-else>
       <h2>{{ phaseNames[status.phase] || '连接 Windows 电脑' }}</h2>
       <template v-if="status.phase === 'idle'">
-        <p>输入被控端显示的 IPv4 地址和六位访问码。两端均使用同一个 LinkPlay，不调用外部串流程序。</p>
-        <label>目标 IPv4 <input v-model.trim="ip" placeholder="192.168.1.20" inputmode="decimal"></label>
+        <p>输入被控端的 IPv4 或 Tailscale 设备名和六位访问码。启用 MagicDNS 后可用短名或完整的 .ts.net 域名。</p>
+        <label>目标地址 <input v-model.trim="ip" placeholder="game-pc 或 192.168.1.20" spellcheck="false" autocomplete="off"></label>
         <label>访问码 <input v-model.trim="pin" type="password" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" placeholder="六位数字"></label>
         <label>码率上限 <select v-model.number="mbps">
           <option v-for="rate in [1, 2, 5, 10, 20]" :key="rate" :value="rate">{{ rate }} Mbps</option>

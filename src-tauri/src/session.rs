@@ -3,6 +3,7 @@ use crate::{
     congestion::Controller,
     input::{Injector, InputMessage},
     protocol::{Connection, PORT},
+    target::Target,
     transport::{self, Item, ReceiverLoop},
 };
 use rand::Rng;
@@ -82,14 +83,6 @@ impl Shared {
 
 #[derive(Default)]
 pub struct Session(Mutex<Option<Arc<Shared>>>);
-
-fn socket(ip: &str) -> Result<SocketAddr, String> {
-    let ip: Ipv4Addr = ip.trim().parse().map_err(|_| "请输入有效的 IPv4 地址")?;
-    if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() {
-        return Err("请输入单台电脑的 IPv4 地址".into());
-    }
-    Ok(SocketAddr::from((ip, PORT)))
-}
 
 #[tauri::command]
 pub fn addresses() -> Vec<String> {
@@ -548,22 +541,26 @@ pub fn connect(
     if pin.len() != 6 || !pin.bytes().all(|b| b.is_ascii_digit()) {
         return Err("请输入主机显示的六位访问码".into());
     }
-    start_client(&state, socket(&ip)?, pin, mbps)
+    start_client(&state, Target::parse(&ip)?, pin, mbps)
 }
 
-fn start_client(
-    state: &Session,
-    target: SocketAddr,
-    pin: String,
-    mbps: u32,
-) -> Result<Status, String> {
+fn start_client(state: &Session, target: Target, pin: String, mbps: u32) -> Result<Status, String> {
     state.start(|| {
         let shared = Shared::new(Status {
             phase: "connecting".into(),
             message: format!("正在连接 {target}"),
             ..Status::default()
         });
-        shared.spawn(move |worker| client_loop(target, pin, worker, mbps));
+        shared.spawn(move |worker| match target.resolve(&worker.stop) {
+            Ok(addr) if !worker.stop.load(Ordering::Acquire) => {
+                client_loop(addr, pin, worker, mbps)
+            }
+            Ok(_) => (),
+            Err(error) => worker.update(|s| {
+                s.phase = "idle".into();
+                s.message = error;
+            }),
+        });
         Ok(shared)
     })
 }
@@ -830,9 +827,9 @@ mod tests {
 
     #[test]
     fn rejects_invalid_ip() {
-        assert!(socket("localhost").is_err());
-        assert!(socket("224.0.0.1").is_err());
-        assert!(socket("192.168.1.8").is_ok());
+        assert!(Target::parse("localhost").is_err());
+        assert!(Target::parse("224.0.0.1").is_err());
+        assert!(Target::parse("192.168.1.8").is_ok());
     }
 
     #[test]
@@ -923,10 +920,10 @@ mod tests {
             let addr = listener.local_addr().unwrap();
             host.start(|| Ok(begin_host(listener, control, "123456".into())))
                 .unwrap();
-            start_client(client, addr, "000000".into(), 5).unwrap();
+            start_client(client, Target::Address(addr), "000000".into(), 5).unwrap();
             wait_for(client, "idle");
             assert!(client.snapshot().message.contains("访问码不正确"));
-            start_client(client, addr, "123456".into(), 5).unwrap();
+            start_client(client, Target::Address(addr), "123456".into(), 5).unwrap();
             wait_for(client, "connected");
             assert_eq!(client.snapshot().control, control);
             assert_eq!(
@@ -951,7 +948,7 @@ mod tests {
                 client.stop();
                 wait_for(host, "listening");
                 assert_ne!(host.snapshot().pin, "123456");
-                start_client(client, addr, "123456".into(), 5).unwrap();
+                start_client(client, Target::Address(addr), "123456".into(), 5).unwrap();
                 wait_for(client, "idle");
                 assert!(client.snapshot().message.contains("访问码不正确"));
                 host.stop();

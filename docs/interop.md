@@ -4,6 +4,8 @@
 
 LinkPlay 的 Windows 双机连接由仓库内的 Rust 代码实现，运行时不依赖 Sunshine、Moonlight 或 moonlight-common-c 的可执行文件、库或服务。上游只用于理解成熟串流程序的模块划分、资源生命周期和边界处理。当前协议是 LinkPlay 自有加密 UDP 视频和 TCP + Noise 控制通道，与 GameStream 不兼容。
 
+控制端在 [target.rs](../src-tauri/src/target.rs) 中通过 Windows 系统解析 Tailscale MagicDNS 设备名，只选取 100.64.0.0/10 内的 IPv4。参照下表 Moonlight session.cpp 和 moonlight-common-c VideoStream.c 的会话地址使用方式，TCP 握手和 UDP 协商复用同一地址。Sunshine 侧的监听及授权流程无需随名称解析改变。已用本机 Tailscale 短名和完整域名验证解析及 TCP、UDP 自连，跨设备串流待验证。
+
 | LinkPlay 模块 | 参考的上游逻辑 | 当前实现与差异 |
 | --- | --- | --- |
 | [capture.rs](../src-tauri/src/capture.rs) | [Sunshine display_vram.cpp](https://github.com/LizardByte/Sunshine/blob/2154659d54ff1ae3a5c12e7e0b9bab53403d9601/src/platform/windows/display_vram.cpp) 跟踪显存纹理与采集资源释放 | [duplication.rs](../src-tauri/src/duplication.rs) 在主屏所属适配器上创建 D3D11 设备，跳过仅光标通知，复制纹理后释放帧。按行跨度缩放 BGRA，通过 Rust 绑定调用 OpenH264 软件编码库。DXGI 不可用时回退 GDI |

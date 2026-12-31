@@ -21,6 +21,15 @@ pub enum InputMessage {
     Key { vk: u16, down: bool },
 }
 
+// The primary display starts at (0,0), even if another display is to its left.
+fn primary_axis(fraction: f64, origin: f64, size: f64, captured: f64) -> i32 {
+    let pixel = (fraction.clamp(0., 1.) * captured)
+        .floor()
+        .min(captured - 1.)
+        - origin;
+    ((pixel + 0.5) * 65536. / size).floor().clamp(0., 65535.) as i32
+}
+
 fn virtual_coordinate(
     fraction: f64,
     origin_metric: i32,
@@ -31,7 +40,7 @@ fn virtual_coordinate(
         let origin = GetSystemMetrics(origin_metric) as f64;
         let size = GetSystemMetrics(size_metric).max(1) as f64;
         let captured = GetSystemMetrics(captured_metric).max(1) as f64;
-        (((origin + fraction.clamp(0.0, 1.0) * captured) / size) * 65535.0).round() as i32
+        primary_axis(fraction, origin, size, captured)
     }
 }
 #[derive(Default)]
@@ -164,6 +173,16 @@ impl Drop for Injector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn primary_screen_stays_inside_virtual_desktop() {
+        for (origin, size) in [(0, 1920), (-1920, 3840), (0, 3840), (-1080, 3000)] {
+            for (fraction, expected) in [(-1., 0), (0., 0), (0.5, 960), (1., 1919), (2., 1919)] {
+                let value = primary_axis(fraction, origin as f64, size as f64, 1920.);
+                assert_eq!(value * size / 65536 + origin, expected);
+            }
+        }
+    }
 
     #[test]
     #[ignore]

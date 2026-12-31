@@ -16,7 +16,7 @@ const imageUrl = ref('')
 const viewer = ref<HTMLImageElement | null>(null)
 const heldKeys = new Set<number>()
 const heldButtons = new Set<number>()
-let moveX = 0, moveY = 0, moveScheduled = false
+let moveX = 0, moveY = 0, moveScheduled = 0
 let disposed = false
 
 async function refresh() {
@@ -71,6 +71,8 @@ async function send(message: object) {
 }
 
 function releaseInput() {
+  cancelAnimationFrame(moveScheduled)
+  moveScheduled = 0
   for (const vk of heldKeys) void send({type:'key', vk, down:false})
   for (const button of heldButtons) void send({type:'button', button, down:false})
   heldKeys.clear()
@@ -116,12 +118,15 @@ function onMove(event: MouseEvent) {
   const next = position(event)
   moveX = next.x; moveY = next.y
   if (moveScheduled) return
-  moveScheduled = true
-  requestAnimationFrame(() => { moveScheduled = false; void send({type:'move', x:moveX, y:moveY}) })
+  moveScheduled = requestAnimationFrame(() => { moveScheduled = 0; void send({type:'move', x:moveX, y:moveY}) })
 }
 function onButton(event: MouseEvent, down: boolean) {
   if (!status.value.control || event.button > 2) return
   event.preventDefault()
+  if (!down && !heldButtons.has(event.button)) return
+  cancelAnimationFrame(moveScheduled)
+  moveScheduled = 0
+  void send({type:'move', ...position(event)})
   if (down) { heldButtons.add(event.button); viewer.value?.focus() } else heldButtons.delete(event.button)
   void send({type:'button', button:event.button, down})
 }
@@ -219,7 +224,7 @@ onBeforeUnmount(() => { disposed = true; releaseInput(); clearFrame(); document.
           <button class="stop" @click="stop">断开连接</button>
         </div>
         <img v-if="imageUrl" ref="viewer" class="viewer" :src="imageUrl" alt="远程电脑桌面" draggable="false" tabindex="0"
-          @mousemove="onMove" @mousedown="onButton($event, true)" @mouseup="onButton($event, false)" @contextmenu.prevent
+          @blur="releaseInput" @mousemove="onMove" @mousedown="onButton($event, true)" @mouseup="onButton($event, false)" @contextmenu.prevent
           @wheel.prevent="onWheel" @keydown="onKey" @keyup="onKey" />
         <p v-else>已连接，等待第一帧桌面画面…</p>
       </template>
